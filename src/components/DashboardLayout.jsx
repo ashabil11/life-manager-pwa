@@ -52,7 +52,8 @@ export default function DashboardLayout({ session }) {
   const [dbCheck, setDbCheck] = useState({
     status: 'checking', // 'checking' | 'connected' | 'error'
     message: 'Menguji koneksi dan RLS ke tabel wallets...',
-    walletCount: null,
+    errorMessage: null,
+    errorCode: null,
     checkedAt: null,
   })
 
@@ -66,29 +67,33 @@ export default function DashboardLayout({ session }) {
       return {
         status: 'error',
         message: 'Klien Supabase belum terkonfigurasi.',
-        walletCount: null,
+        errorMessage: 'Klien Supabase belum terkonfigurasi.',
+        errorCode: 'CONFIG_MISSING',
         checkedAt: new Date(),
       }
     }
 
     try {
-      const { count, error } = await supabase
+      const { error } = await supabase
         .from('wallets')
-        .select('id', { count: 'exact', head: true })
+        .select('id')
+        .limit(1)
 
-      if (error) {
+      if (!error) {
         return {
-          status: 'error',
-          message: `${error.message}${error.code ? ` (Kode: ${error.code})` : ''}`,
-          walletCount: null,
+          status: 'connected',
+          message: 'Query ke tabel wallets berhasil (koneksi & RLS aman).',
+          errorMessage: null,
+          errorCode: null,
           checkedAt: new Date(),
         }
       }
 
       return {
-        status: 'connected',
-        message: `Query ke tabel wallets berhasil (${count ?? 0} data terdeteksi).`,
-        walletCount: count ?? 0,
+        status: 'error',
+        message: error.message || 'Gagal menjalankan query ke tabel wallets.',
+        errorMessage: error.message || 'Unknown error',
+        errorCode: error.code || null,
         checkedAt: new Date(),
       }
     } catch (err) {
@@ -96,7 +101,9 @@ export default function DashboardLayout({ session }) {
         status: 'error',
         message:
           err?.message || 'Gagal menghubungi Supabase. Periksa jaringan Anda.',
-        walletCount: null,
+        errorMessage:
+          err?.message || 'Gagal menghubungi Supabase. Periksa jaringan Anda.',
+        errorCode: err?.code || null,
         checkedAt: new Date(),
       }
     }
@@ -107,6 +114,8 @@ export default function DashboardLayout({ session }) {
       ...prev,
       status: 'checking',
       message: 'Menguji koneksi dan RLS ke tabel wallets...',
+      errorMessage: null,
+      errorCode: null,
     }))
     const result = await runWalletsCheck()
     setDbCheck(result)
@@ -310,9 +319,26 @@ export default function DashboardLayout({ session }) {
                     )}
                   </div>
 
-                  <p className="mt-1 text-xs leading-relaxed text-slate-600 break-words">
-                    {dbCheck.message}
-                  </p>
+                  {dbCheck.status === 'error' ? (
+                    <div className="mt-1.5 space-y-1 text-xs leading-relaxed text-rose-700 break-words">
+                      <p>
+                        <span className="font-semibold">error.message:</span>{' '}
+                        <span className="font-mono">
+                          {dbCheck.errorMessage || dbCheck.message}
+                        </span>
+                      </p>
+                      <p>
+                        <span className="font-semibold">error.code:</span>{' '}
+                        <span className="font-mono">
+                          {dbCheck.errorCode ?? '-'}
+                        </span>
+                      </p>
+                    </div>
+                  ) : (
+                    <p className="mt-1 text-xs leading-relaxed text-slate-600 break-words">
+                      {dbCheck.message}
+                    </p>
+                  )}
                 </div>
               </div>
             </div>
