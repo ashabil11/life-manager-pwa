@@ -9,6 +9,7 @@ import {
 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import AgendaTab from './AgendaTab'
+import AnalysisTab from './AnalysisTab'
 import FinanceTab from './FinanceTab'
 import ServiceTab from './ServiceTab'
 
@@ -90,20 +91,7 @@ export default function DashboardLayout({ session }) {
           {activeTab === 'keuangan' && <FinanceTab userId={userId} />}
           {activeTab === 'agenda' && <AgendaTab userId={userId} />}
           {activeTab === 'servis' && <ServiceTab userId={userId} />}
-          {activeTab === 'analisis' && (
-            <section className="rounded-2xl border border-slate-200/80 bg-white p-6 text-center shadow-2xs">
-              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-900 text-white">
-                <PieChart className="h-5 w-5" />
-              </div>
-              <h2 className="mt-3.5 text-base font-bold text-slate-900">
-                Analisis &amp; Ringkasan
-              </h2>
-              <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
-                Grafik arus kas bulanan, proporsi pengeluaran per kategori, dan
-                ringkasan performa pribadi akan hadir di Tahap 3.
-              </p>
-            </section>
-          )}
+          {activeTab === 'analisis' && <AnalysisTab userId={userId} />}
         </main>
 
         {/* Bottom Navigation Bar */}
