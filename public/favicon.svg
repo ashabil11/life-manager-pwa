@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <rect width="512" height="512" rx="112" fill="#0f172a" />
+  <rect x="44" y="44" width="424" height="424" rx="84" fill="#1e293b" fill-opacity="0.65" />
+  <!-- Geometric monogram "L" + subtle emerald dot accent -->
+  <path
+    d="M172 136h56v196h124v52H172V136z"
+    fill="#f8fafc"
+  />
+  <circle cx="332" cy="176" r="28" fill="#10b981" />
+</svg>
