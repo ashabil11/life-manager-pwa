@@ -7,8 +7,6 @@ export function isBrowserNotificationSupported() {
   return 'Notification' in window && 'serviceWorker' in navigator
 }
 
-let initPromise = null
-
 function waitForOneSignal(timeoutMs = 8000) {
   return new Promise((resolve, reject) => {
     if (typeof window === 'undefined') {
@@ -43,23 +41,32 @@ export async function initOneSignal() {
   if (!isOneSignalConfigured) return null
   if (!isBrowserNotificationSupported()) return null
 
-  if (!initPromise) {
-    initPromise = (async () => {
-      const OneSignal = await waitForOneSignal()
+  if (window.__oneSignalInitPromise) {
+    return window.__oneSignalInitPromise
+  }
+
+  window.__oneSignalInitPromise = (async () => {
+    const OneSignal = await waitForOneSignal()
+    try {
       await OneSignal.init({
         appId: ONESIGNAL_APP_ID,
         serviceWorkerPath: 'onesignal/OneSignalSDKWorker.js',
         serviceWorkerParam: { scope: '/onesignal/' },
         allowLocalhostAsSecureOrigin: true,
       })
-      return OneSignal
-    })().catch((err) => {
-      initPromise = null
-      throw err
-    })
-  }
+    } catch (err) {
+      const msg = (err?.message || String(err || '')).toLowerCase()
+      if (!msg.includes('already initialized')) {
+        throw err
+      }
+    }
+    return OneSignal
+  })().catch((err) => {
+    window.__oneSignalInitPromise = null
+    throw err
+  })
 
-  return initPromise
+  return window.__oneSignalInitPromise
 }
 
 export async function getNotificationStatus() {
