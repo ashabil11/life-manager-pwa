@@ -7,9 +7,14 @@ import {
   Loader2,
   Lock,
   ShieldCheck,
+  Upload,
   X,
 } from 'lucide-react'
-import { downloadFullJsonBackup } from '../lib/backup'
+import {
+  downloadFullJsonBackup,
+  parseBackupJsonFile,
+  restoreFullJsonBackup,
+} from '../lib/backup'
 import { clearPinConfig, hashPin, savePinConfig } from '../lib/security'
 import { supabase } from '../lib/supabase'
 
@@ -30,10 +35,13 @@ export default function SecurityDataModal({
   const [pinSuccess, setPinSuccess] = useState('')
   const [isSavingPin, setIsSavingPin] = useState(false)
 
-  // Backup state
+  // Backup & Restore state
   const [isBackingUp, setIsBackingUp] = useState(false)
   const [backupResult, setBackupResult] = useState(null)
   const [backupError, setBackupError] = useState('')
+  const [restorePreview, setRestorePreview] = useState(null)
+  const [isRestoring, setIsRestoring] = useState(false)
+  const [restoreSuccess, setRestoreSuccess] = useState('')
 
   if (!isOpen) return null
 
@@ -319,25 +327,115 @@ export default function SecurityDataModal({
               </div>
             )}
 
-            <button
-              id="download-json-backup-button"
-              type="button"
-              onClick={handleDownloadBackup}
-              disabled={isBackingUp}
-              className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white py-2.5 text-xs font-semibold text-slate-800 transition hover:bg-slate-50 disabled:opacity-60"
-            >
-              {isBackingUp ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>Menyiapkan file backup...</span>
-                </>
-              ) : (
-                <>
-                  <Download className="h-4 w-4" />
-                  <span>Download Backup (.json)</span>
-                </>
-              )}
-            </button>
+            {restoreSuccess && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-xs font-semibold text-emerald-800">
+                {restoreSuccess}
+              </div>
+            )}
+
+            {restorePreview && (
+              <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                <p className="font-semibold">
+                  Preview Restore: {restorePreview.totalRecords} data ditemukan
+                </p>
+                <p className="text-[11px] opacity-85">
+                  Tabel:{' '}
+                  {Object.entries(restorePreview.tableCounts)
+                    .map(([t, c]) => `${t} (${c})`)
+                    .join(', ')}
+                </p>
+                <div className="flex gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={isRestoring}
+                    onClick={async () => {
+                      setIsRestoring(true)
+                      setBackupError('')
+                      setRestoreSuccess('')
+                      try {
+                        const res = await restoreFullJsonBackup(
+                          supabase,
+                          userId,
+                          restorePreview,
+                        )
+                        setRestorePreview(null)
+                        setRestoreSuccess(
+                          `Berhasil me-restore ${res.restoredCount} data! Muat ulang halaman jika perlu.`,
+                        )
+                      } catch (err) {
+                        setBackupError(
+                          err?.message || 'Gagal me-restore data backup.',
+                        )
+                      } finally {
+                        setIsRestoring(false)
+                      }
+                    }}
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-60"
+                  >
+                    {isRestoring ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <span>Konfirmasi Restore</span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRestorePreview(null)}
+                    className="rounded-lg border border-amber-300 bg-white px-3 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-100"
+                  >
+                    Batal
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <button
+                id="download-json-backup-button"
+                type="button"
+                onClick={handleDownloadBackup}
+                disabled={isBackingUp}
+                className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white py-2.5 text-xs font-semibold text-slate-800 transition hover:bg-slate-50 disabled:opacity-60"
+              >
+                {isBackingUp ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>Menyiapkan...</span>
+                  </>
+                ) : (
+                  <>
+                    <Download className="h-4 w-4" />
+                    <span>Download (.json)</span>
+                  </>
+                )}
+              </button>
+
+              <label className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white py-2.5 text-xs font-semibold text-slate-800 transition hover:bg-slate-50">
+                <Upload className="h-4 w-4 text-sky-600" />
+                <span>Restore (.json)</span>
+                <input
+                  id="restore-json-backup-input"
+                  type="file"
+                  accept="application/json,.json"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0]
+                    e.target.value = ''
+                    if (!file) return
+                    setBackupError('')
+                    setRestoreSuccess('')
+                    try {
+                      const preview = await parseBackupJsonFile(file)
+                      setRestorePreview(preview)
+                    } catch (err) {
+                      setBackupError(
+                        err?.message || 'File backup tidak valid.',
+                      )
+                    }
+                  }}
+                />
+              </label>
+            </div>
           </section>
         </div>
       </div>

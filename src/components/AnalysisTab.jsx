@@ -34,6 +34,7 @@ import {
 } from '../lib/format'
 import { generateMonthlyPdfReport } from '../lib/pdfReport'
 import { supabase } from '../lib/supabase'
+import SpendingHeatmap from './SpendingHeatmap'
 
 const CHART_COLORS = [
   '#0f172a', // slate-900
@@ -154,7 +155,7 @@ export default function AnalysisTab({ userId, refreshKey = 0 }) {
         await Promise.all([
           supabase
             .from('transactions')
-            .select('id, type, amount, category_id, transaction_date')
+            .select('id, type, amount, category_id, transaction_date, description')
             .gte('transaction_date', monthMeta.startDate)
             .lte('transaction_date', monthMeta.endDate),
           supabase
@@ -876,6 +877,15 @@ export default function AnalysisTab({ userId, refreshKey = 0 }) {
             )}
           </section>
           </div>
+
+          {/* Kalender Pengeluaran (Spending Heatmap) */}
+          <SpendingHeatmap
+            year={selectedYear}
+            monthIndex={selectedMonth}
+            monthLabel={monthMeta.label}
+            transactions={transactions}
+            categories={categories}
+          />
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             {/* Bagian 2: Produktivitas Agenda */}

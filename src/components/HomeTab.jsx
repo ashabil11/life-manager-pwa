@@ -8,6 +8,7 @@ import {
   Check,
   Eye,
   EyeOff,
+  Flame,
   HandCoins,
   Loader2,
   Mic,
@@ -43,6 +44,7 @@ export default function HomeTab({
   const [schedules, setSchedules] = useState([])
   const [debts, setDebts] = useState([])
   const [bills, setBills] = useState([])
+  const [habitProgress, setHabitProgress] = useState({ done: 0, total: 0 })
 
   const [isLoading, setIsLoading] = useState(true)
   const [errorMessage, setErrorMessage] = useState('')
@@ -58,6 +60,7 @@ export default function HomeTab({
 
   const monthRange = useMemo(() => getCurrentMonthRange(), [])
   const currentMonthKey = monthRange.start.slice(0, 7)
+  const todayStr = useMemo(() => getTodayDateString(), [])
   const todayDayOfMonth = new Date().getDate()
 
   const isSpeechSupported =
@@ -87,6 +90,8 @@ export default function HomeTab({
         schedulesRes,
         debtsRes,
         billsRes,
+        habitsRes,
+        habitLogsRes,
       ] = await Promise.all([
         supabase
           .from('wallets')
@@ -119,6 +124,11 @@ export default function HomeTab({
           .from('recurring_bills')
           .select('*')
           .order('due_day', { ascending: true }),
+        supabase.from('habits').select('id'),
+        supabase
+          .from('habit_logs')
+          .select('habit_id')
+          .eq('completed_date', todayStr),
       ])
 
       if (walletsRes.error) throw walletsRes.error
@@ -129,13 +139,51 @@ export default function HomeTab({
       if (debtsRes.error) throw debtsRes.error
       if (billsRes.error) throw billsRes.error
 
+      const fetchedBills = billsRes.data ?? []
       setWallets(walletsRes.data ?? [])
       setCategories(categoriesRes.data ?? [])
       setTransactions(txRes.data ?? [])
       setAgendas(agendasRes.data ?? [])
       setSchedules(schedulesRes.data ?? [])
       setDebts(debtsRes.data ?? [])
-      setBills(billsRes.data ?? [])
+      setBills(fetchedBills)
+
+      const totalHabits = (habitsRes.data ?? []).length
+      const doneHabitIds = new Set(
+        (habitLogsRes.data ?? []).map((l) => l.habit_id),
+      )
+      setHabitProgress({ done: doneHabitIds.size, total: totalHabits })
+
+      // Notifikasi Browser Tagihan H-3 (maksimal 1x sehari via localStorage)
+      const dueSoon = fetchedBills.filter(
+        (b) =>
+          b.is_active !== false &&
+          b.last_paid_month !== currentMonthKey &&
+          (Number(b.due_day) || 1) - todayDayOfMonth <= 3,
+      )
+      if (
+        dueSoon.length > 0 &&
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        window.Notification.permission === 'granted'
+      ) {
+        try {
+          const lastNotified = localStorage.getItem('lm_bill_notif_date')
+          if (lastNotified !== todayStr) {
+            localStorage.setItem('lm_bill_notif_date', todayStr)
+            const names = dueSoon
+              .slice(0, 2)
+              .map((b) => b.name)
+              .join(', ')
+            new window.Notification('Pengingat Tagihan — My Life Manager', {
+              body: `Ada ${dueSoon.length} tagihan jatuh tempo (<= 3 hari): ${names}`,
+              icon: '/pwa-192x192.png',
+            })
+          }
+        } catch {
+          // Abaikan jika browser membatasi Notification constructor
+        }
+      }
     } catch (err) {
       setErrorMessage(
         err?.message || 'Gagal memuat ringkasan Beranda dari Supabase.',
@@ -143,7 +191,7 @@ export default function HomeTab({
     } finally {
       setIsLoading(false)
     }
-  }, [userId])
+  }, [userId, todayStr, currentMonthKey, todayDayOfMonth])
 
   useEffect(() => {
     fetchHomeData()
@@ -585,6 +633,44 @@ export default function HomeTab({
           </section>
         )
       })()}
+
+      {/* Ringkasan Progres Habit Hari Ini */}
+      {habitProgress.total > 0 && (
+        <section className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-4 py-3 shadow-2xs">
+          <div className="flex min-w-0 flex-1 items-center gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400">
+              <Flame className="h-4 w-4" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-bold text-slate-900">
+                  Progres Habit Hari Ini
+                </span>
+                <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                  {habitProgress.done}/{habitProgress.total} Selesai
+                </span>
+              </div>
+              <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                <div
+                  className="h-full rounded-full bg-emerald-500 transition-all duration-300"
+                  style={{
+                    width: `${Math.round(
+                      (habitProgress.done / habitProgress.total) * 100,
+                    )}%`,
+                  }}
+                />
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigateTab?.('agenda')}
+            className="shrink-0 rounded-xl border border-slate-200 px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
+          >
+            Buka
+          </button>
+        </section>
+      )}
 
       {/* Grid 4 Kartu Ringkasan (1 kolom HP, 2 kolom Tablet/Laptop) */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">

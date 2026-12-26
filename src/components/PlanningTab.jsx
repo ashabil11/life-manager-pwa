@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   AlertCircle,
+  Calculator,
   CheckCircle2,
   Coins,
   Edit3,
   HandCoins,
+  Landmark,
   Loader2,
   PiggyBank,
   Plus,
@@ -20,12 +22,16 @@ import {
   getTodayDateString,
 } from '../lib/format'
 import { supabase } from '../lib/supabase'
+import CalculatorSection from './CalculatorSection'
+import NetWorthSection from './NetWorthSection'
 
 const SUB_TABS = [
   { id: 'anggaran', label: 'Anggaran', icon: Target },
   { id: 'tabungan', label: 'Tabungan', icon: PiggyBank },
   { id: 'utang', label: 'Utang/Piutang', icon: HandCoins },
   { id: 'tagihan', label: 'Tagihan', icon: ReceiptText },
+  { id: 'aset', label: 'Aset & Net Worth', icon: Landmark },
+  { id: 'kalkulator', label: 'Kalkulator', icon: Calculator },
 ]
 
 export default function PlanningTab({
@@ -712,7 +718,7 @@ export default function PlanningTab({
       )}
 
       {/* Sub-tab Selector */}
-      <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-200/70 p-1.5 sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-200/70 p-1.5 sm:grid-cols-3 lg:grid-cols-6">
         {SUB_TABS.map((tab) => {
           const Icon = tab.icon
           const active = subTab === tab.id
@@ -1244,6 +1250,14 @@ export default function PlanningTab({
           )}
         </section>
       )}
+
+      {/* ==================== SUB-TAB 5: ASET & NET WORTH ==================== */}
+      {subTab === 'aset' && (
+        <NetWorthSection userId={userId} hideBalances={hideBalances} />
+      )}
+
+      {/* ==================== SUB-TAB 6: KALKULATOR KEUANGAN ==================== */}
+      {subTab === 'kalkulator' && <CalculatorSection />}
 
       {/* ==================== MODAL TAMBAH/EDIT TAGIHAN ==================== */}
       {isBillModalOpen && (

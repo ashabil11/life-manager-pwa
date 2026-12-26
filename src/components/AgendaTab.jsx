@@ -15,6 +15,7 @@ import {
   getCurrentDateTimeLocalString,
 } from '../lib/format'
 import { supabase } from '../lib/supabase'
+import HabitTrackerSection from './HabitTrackerSection'
 
 const PRIORITY_STYLES = {
   low: {
@@ -39,6 +40,7 @@ const RECURRENCE_LABELS = {
 }
 
 export default function AgendaTab({ userId }) {
+  const [activeView, setActiveView] = useState('agenda')
   const [agendas, setAgendas] = useState([])
   const [filterStatus, setFilterStatus] = useState('pending')
   const [isLoading, setIsLoading] = useState(true)
@@ -232,7 +234,39 @@ export default function AgendaTab({ userId }) {
 
   return (
     <div className="space-y-4">
-      {errorMessage && (
+      {/* Sub-tab Agenda vs Habit Tracker */}
+      <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-200/70 p-1.5">
+        <button
+          id="agenda-subtab-agenda"
+          type="button"
+          onClick={() => setActiveView('agenda')}
+          className={`rounded-xl py-2 text-xs font-semibold transition ${
+            activeView === 'agenda'
+              ? 'bg-white text-slate-900 shadow-2xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          Daftar Agenda
+        </button>
+        <button
+          id="agenda-subtab-habit"
+          type="button"
+          onClick={() => setActiveView('habit')}
+          className={`rounded-xl py-2 text-xs font-semibold transition ${
+            activeView === 'habit'
+              ? 'bg-white text-slate-900 shadow-2xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          Habit Tracker
+        </button>
+      </div>
+
+      {activeView === 'habit' ? (
+        <HabitTrackerSection userId={userId} />
+      ) : (
+        <>
+          {errorMessage && (
         <div
           role="alert"
           className="flex items-start gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700"
@@ -522,6 +556,8 @@ export default function AgendaTab({ userId }) {
             </form>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   )
