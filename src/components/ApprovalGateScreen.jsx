@@ -13,18 +13,25 @@ export default function ApprovalGateScreen({
   return (
     <div className="min-h-dvh w-full bg-slate-100 flex items-center justify-center px-4 py-8 dark:bg-slate-950">
       <div className="w-full max-w-md rounded-3xl border border-slate-200/80 bg-white p-7 text-center shadow-sm dark:border-slate-800 dark:bg-slate-900">
-        <div
-          className={`mx-auto flex h-14 w-14 items-center justify-center rounded-2xl ${
-            isRejected
-              ? 'bg-rose-100 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400'
-              : 'bg-amber-100 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400'
-          }`}
-        >
-          {isRejected ? (
-            <ShieldX className="h-7 w-7" />
-          ) : (
-            <Clock className="h-7 w-7" />
-          )}
+        <div className="relative mx-auto h-16 w-16">
+          <img
+            src="/logo.png"
+            alt="My Life Manager"
+            className="h-16 w-16 rounded-xl object-cover shadow-xs ring-1 ring-slate-200/80 dark:ring-slate-700/80"
+          />
+          <span
+            className={`absolute -right-1.5 -bottom-1.5 flex h-7 w-7 items-center justify-center rounded-full border-2 border-white shadow-xs dark:border-slate-900 ${
+              isRejected
+                ? 'bg-rose-100 text-rose-600 dark:bg-rose-500/20 dark:text-rose-400'
+                : 'bg-amber-100 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400'
+            }`}
+          >
+            {isRejected ? (
+              <ShieldX className="h-3.5 w-3.5" />
+            ) : (
+              <Clock className="h-3.5 w-3.5" />
+            )}
+          </span>
         </div>
 
         <h1 className="mt-4 text-xl font-bold tracking-tight text-slate-900 dark:text-white">

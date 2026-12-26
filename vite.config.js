@@ -19,7 +19,8 @@ export default defineConfig({
         ],
       },
       includeAssets: [
-        'favicon.svg',
+        'favicon.png',
+        'logo.png',
         'apple-touch-icon.png',
         'pwa-192x192.png',
         'pwa-512x512.png',
@@ -34,8 +35,8 @@ export default defineConfig({
         scope: '/',
         display: 'standalone',
         orientation: 'portrait',
-        theme_color: '#0f172a',
-        background_color: '#0f172a',
+        theme_color: '#0F172A',
+        background_color: '#0F172A',
         icons: [
           {
             src: 'pwa-192x192.png',

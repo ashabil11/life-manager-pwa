@@ -210,15 +210,11 @@ export default function LoginPage() {
         <div className="my-auto">
           {/* Brand Header */}
           <div className="mb-6">
-            <div className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-900 shadow-xs mb-4 relative dark:bg-slate-800">
-              <span className="text-xl font-bold tracking-tight text-white">
-                L
-              </span>
-              <span
-                className="absolute top-2.5 right-2.5 h-2 w-2 rounded-full bg-emerald-500"
-                aria-hidden="true"
-              />
-            </div>
+            <img
+              src="/logo.png"
+              alt="My Life Manager"
+              className="mb-4 h-14 w-14 rounded-xl object-cover shadow-xs ring-1 ring-slate-200/80 dark:ring-slate-700/80"
+            />
 
             <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
               My Life Manager

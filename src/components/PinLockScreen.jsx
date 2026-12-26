@@ -76,9 +76,11 @@ export default function PinLockScreen({
   return (
     <div className="fixed inset-0 z-[100] flex flex-col items-center justify-center bg-slate-950 px-6 py-8 text-white">
       <div className="w-full max-w-xs text-center">
-        <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-slate-900 border border-slate-800 shadow-md">
-          <Lock className="h-6 w-6 text-emerald-400" />
-        </div>
+        <img
+          src="/logo.png"
+          alt="My Life Manager"
+          className="mx-auto mb-4 h-16 w-16 rounded-xl object-cover shadow-md ring-1 ring-slate-800"
+        />
 
         <h1 className="text-lg font-bold tracking-tight text-white">
           My Life Manager

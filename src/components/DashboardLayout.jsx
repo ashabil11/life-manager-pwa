@@ -359,15 +359,11 @@ export default function DashboardLayout({
       >
         {/* Brand */}
         <div className="flex items-center gap-3 border-b border-slate-100 px-5 py-5 dark:border-slate-800">
-          <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-900 shadow-xs dark:bg-slate-800">
-            <span className="text-base font-bold tracking-tight text-white">
-              L
-            </span>
-            <span
-              className="absolute top-2 right-2 h-1.5 w-1.5 rounded-full bg-emerald-500"
-              aria-hidden="true"
-            />
-          </div>
+          <img
+            src="/logo.png"
+            alt="My Life Manager"
+            className="h-10 w-10 shrink-0 rounded-xl object-cover shadow-xs ring-1 ring-slate-200/80 dark:ring-slate-700/80"
+          />
           <div className="min-w-0">
             <p className="truncate text-sm font-bold tracking-tight text-slate-900 dark:text-white">
               My Life Manager
@@ -558,13 +554,20 @@ export default function DashboardLayout({
         {/* Top Sticky Header (khusus Mobile < md) */}
         <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/95 backdrop-blur-md safe-area-top md:hidden">
           <div className="flex items-center justify-between gap-2 px-4 py-3.5">
-            <div className="min-w-0">
-              <p className="text-[11px] font-medium tracking-wide text-slate-400 uppercase">
-                My Life Manager
-              </p>
-              <h1 className="truncate text-lg font-bold tracking-tight text-slate-900">
-                {currentTab.label}
-              </h1>
+            <div className="flex min-w-0 items-center gap-2.5">
+              <img
+                src="/logo.png"
+                alt="My Life Manager"
+                className="h-9 w-9 shrink-0 rounded-xl object-cover shadow-xs ring-1 ring-slate-200/80 dark:ring-slate-700/80"
+              />
+              <div className="min-w-0">
+                <p className="text-[11px] font-medium tracking-wide text-slate-400 uppercase">
+                  My Life Manager
+                </p>
+                <h1 className="truncate text-lg font-bold tracking-tight text-slate-900">
+                  {currentTab.label}
+                </h1>
+              </div>
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
