@@ -178,15 +178,15 @@ export default function DashboardLayout({ session }) {
   }
 
   return (
-    <div className="min-h-dvh w-full bg-slate-50">
+    <div className="min-h-dvh w-full bg-slate-50 transition-colors duration-200 dark:bg-slate-950">
       {/* Sidebar Tetap untuk Tablet & Laptop (>= md / 768px) */}
       <aside
         aria-label="Navigasi Sidebar"
-        className="hidden md:fixed md:inset-y-0 md:left-0 md:z-30 md:flex md:w-60 md:flex-col md:border-r md:border-slate-200/80 md:bg-white"
+        className="hidden transition-colors duration-200 md:fixed md:inset-y-0 md:left-0 md:z-30 md:flex md:w-60 md:flex-col md:border-r md:border-slate-200/80 md:bg-white dark:md:border-slate-800 dark:md:bg-slate-900"
       >
         {/* Brand */}
-        <div className="flex items-center gap-3 border-b border-slate-100 px-5 py-5">
-          <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-900 shadow-xs">
+        <div className="flex items-center gap-3 border-b border-slate-100 px-5 py-5 dark:border-slate-800">
+          <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-900 shadow-xs dark:bg-slate-800">
             <span className="text-base font-bold tracking-tight text-white">
               L
             </span>
@@ -196,11 +196,13 @@ export default function DashboardLayout({ session }) {
             />
           </div>
           <div className="min-w-0">
-            <p className="truncate text-sm font-bold tracking-tight text-slate-900">
+            <p className="truncate text-sm font-bold tracking-tight text-slate-900 dark:text-white">
               My Life Manager
             </p>
             {userEmail && (
-              <p className="truncate text-[11px] text-slate-400">{userEmail}</p>
+              <p className="truncate text-[11px] text-slate-400 dark:text-slate-400">
+                {userEmail}
+              </p>
             )}
           </div>
         </div>
@@ -217,10 +219,10 @@ export default function DashboardLayout({ session }) {
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm transition ${
+                className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm transition-colors duration-200 ${
                   isActive
-                    ? 'bg-slate-900 font-semibold text-white shadow-2xs'
-                    : 'font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                    ? 'bg-slate-900 font-semibold text-white shadow-2xs dark:bg-emerald-500/15 dark:text-emerald-400'
+                    : 'font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-200'
                 }`}
               >
                 <Icon
@@ -234,16 +236,16 @@ export default function DashboardLayout({ session }) {
         </nav>
 
         {/* Footer Sidebar: Dark Mode, Notifikasi & Logout */}
-        <div className="space-y-2 border-t border-slate-100 p-3">
+        <div className="space-y-2 border-t border-slate-100 p-3 dark:border-slate-800">
           <button
             id="sidebar-theme-button"
             type="button"
             onClick={() => setIsDarkMode((prev) => !prev)}
-            className="flex w-full items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+            className="flex w-full items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 transition-colors duration-200 hover:bg-slate-50 dark:border-slate-700/60 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:bg-slate-800"
           >
             <span className="flex items-center gap-2.5">
               {isDarkMode ? (
-                <Sun className="h-4 w-4 text-amber-500" />
+                <Sun className="h-4 w-4 text-amber-400" />
               ) : (
                 <Moon className="h-4 w-4 text-slate-500" />
               )}
@@ -255,25 +257,25 @@ export default function DashboardLayout({ session }) {
             id="sidebar-notification-button"
             type="button"
             onClick={handleOpenNotifModal}
-            className={`flex w-full items-center justify-between rounded-xl border px-3.5 py-2.5 text-xs font-semibold transition ${
+            className={`flex w-full items-center justify-between rounded-xl border px-3.5 py-2.5 text-xs font-semibold transition-colors duration-200 ${
               notifState.optedIn
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100/70'
-                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100/70 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/20'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700/60 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:bg-slate-800'
             }`}
           >
             <span className="flex items-center gap-2.5">
               {notifState.optedIn ? (
                 <Bell className="h-4 w-4" />
               ) : (
-                <BellOff className="h-4 w-4 text-slate-500" />
+                <BellOff className="h-4 w-4 text-slate-500 dark:text-slate-400" />
               )}
               <span>Notifikasi</span>
             </span>
             <span
               className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                 notifState.optedIn
-                  ? 'bg-emerald-200/70 text-emerald-800'
-                  : 'bg-slate-100 text-slate-500'
+                  ? 'bg-emerald-200/70 text-emerald-800 dark:bg-emerald-500/25 dark:text-emerald-200'
+                  : 'bg-slate-100 text-slate-500 dark:bg-slate-700 dark:text-slate-300'
               }`}
             >
               {notifState.optedIn ? 'Aktif' : 'Off'}
@@ -285,12 +287,12 @@ export default function DashboardLayout({ session }) {
             type="button"
             onClick={handleLogout}
             disabled={isLoggingOut}
-            className="flex w-full items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+            className="flex w-full items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 transition-colors duration-200 hover:border-slate-300 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700/60 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:bg-slate-800"
           >
             {isLoggingOut ? (
               <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
-              <LogOut className="h-4 w-4 text-slate-500" />
+              <LogOut className="h-4 w-4 text-slate-500 dark:text-slate-400" />
             )}
             <span>{isLoggingOut ? 'Keluar...' : 'Logout'}</span>
           </button>
@@ -463,7 +465,7 @@ export default function DashboardLayout({ session }) {
           aria-label="Navigasi Utama"
           className="fixed bottom-0 inset-x-0 z-30 md:hidden"
         >
-          <div className="w-full border-t border-slate-200/80 bg-white/95 backdrop-blur-md safe-area-bottom">
+          <div className="w-full border-t border-slate-200/80 bg-white/95 backdrop-blur-md transition-colors duration-200 safe-area-bottom dark:border-slate-800 dark:bg-slate-900/95">
             <ul className="grid grid-cols-5 px-1 pt-2">
               {NAV_TABS.map((tab) => {
                 const Icon = tab.icon
@@ -475,16 +477,16 @@ export default function DashboardLayout({ session }) {
                       type="button"
                       onClick={() => setActiveTab(tab.id)}
                       aria-current={isActive ? 'page' : undefined}
-                      className={`flex w-full flex-col items-center justify-center gap-1 rounded-xl py-1.5 transition ${
+                      className={`flex w-full flex-col items-center justify-center gap-1 rounded-xl py-1.5 transition-colors duration-200 ${
                         isActive
-                          ? 'text-slate-900'
-                          : 'text-slate-400 hover:text-slate-600'
+                          ? 'text-slate-900 dark:text-emerald-400'
+                          : 'text-slate-400 hover:text-slate-600 dark:text-slate-500 dark:hover:text-slate-300'
                       }`}
                     >
                       <span
-                        className={`flex h-7 w-12 items-center justify-center rounded-full transition ${
+                        className={`flex h-7 w-12 items-center justify-center rounded-full transition-colors duration-200 ${
                           isActive
-                            ? 'bg-slate-900 text-white'
+                            ? 'bg-slate-900 text-white dark:bg-emerald-500/15 dark:text-emerald-400'
                             : 'bg-transparent'
                         }`}
                       >

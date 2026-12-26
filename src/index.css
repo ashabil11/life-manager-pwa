@@ -12,11 +12,18 @@
     -webkit-tap-highlight-color: transparent;
   }
 
+  html.dark {
+    color-scheme: dark;
+  }
+
   body {
     margin: 0;
     min-height: 100dvh;
     background-color: #f1f5f9;
     color: #0f172a;
+    transition:
+      background-color 200ms ease,
+      color 200ms ease;
   }
 
   html.dark body {
@@ -25,26 +32,27 @@
   }
 }
 
-/* Global Dark Mode surface & text adjustments for high contrast across all tabs */
-html.dark .bg-slate-50,
-html.dark .bg-slate-50\/70,
-html.dark .bg-slate-50\/80 {
-  background-color: #0f172a;
+/* Global Dark Mode surface elevation & high-contrast typography */
+html.dark .bg-slate-50 {
+  background-color: #020617;
 }
 
-html.dark .bg-slate-100 {
-  background-color: #1e293b;
+html.dark .bg-slate-50\/70,
+html.dark .bg-slate-50\/80,
+html.dark .bg-slate-100,
+html.dark .bg-slate-200\/70 {
+  background-color: rgb(30 41 59 / 0.6);
 }
 
 html.dark .bg-white,
 html.dark .bg-white\/95 {
-  background-color: #0f172a;
+  background-color: rgb(15 23 42 / 0.92);
 }
 
 html.dark .border-slate-100,
 html.dark .border-slate-200,
 html.dark .border-slate-200\/80 {
-  border-color: #1e293b;
+  border-color: rgb(30 41 59 / 0.85);
 }
 
 html.dark .text-slate-900 {
@@ -70,9 +78,10 @@ html.dark .text-slate-500 {
 html.dark input,
 html.dark select,
 html.dark textarea {
-  background-color: #1e293b;
+  background-color: #0f172a;
   border-color: #334155;
-  color: #f8fafc;
+  color: #f1f5f9;
+  color-scheme: dark;
 }
 
 html.dark input::placeholder,
