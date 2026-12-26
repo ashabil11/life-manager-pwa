@@ -4,6 +4,7 @@ import {
   ArrowLeftRight,
   Camera,
   Loader2,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react'
@@ -38,12 +39,16 @@ export default function TransactionModal({
   const [txDescription, setTxDescription] = useState('')
   const [receiptFile, setReceiptFile] = useState(null)
   const [receiptPreview, setReceiptPreview] = useState('')
+  const [isScanning, setIsScanning] = useState(false)
+  const [scanNotice, setScanNotice] = useState('')
   const [isSaving, setIsSaving] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
 
   useEffect(() => {
     if (!isOpen) return
     setErrorMessage('')
+    setScanNotice('')
+    setIsScanning(false)
     setTxType('expense')
     setTxAmount('')
     setTxDate(getTodayDateString())
@@ -139,6 +144,88 @@ export default function TransactionModal({
     if (receiptPreview) URL.revokeObjectURL(receiptPreview)
     setReceiptFile(null)
     setReceiptPreview('')
+  }
+
+  const handleScanReceipt = async (e) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file || isScanning) return
+
+    setErrorMessage('')
+    setScanNotice('')
+    setIsScanning(true)
+
+    // Langsung pasang foto ke lampiran struk agar otomatis ikut terupload saat Simpan
+    if (receiptPreview) URL.revokeObjectURL(receiptPreview)
+    setReceiptFile(file)
+    setReceiptPreview(URL.createObjectURL(file))
+
+    try {
+      const compressedBlob = await compressReceiptImage(file, 1024, 0.75)
+      const imageBase64 = await new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onerror = () => reject(new Error('Gagal mengonversi gambar.'))
+        reader.onload = () => resolve(String(reader.result || ''))
+        reader.readAsDataURL(compressedBlob)
+      })
+
+      const categoryNames = filteredCategories.map((c) => c.name)
+      const response = await fetch('/api/scan-receipt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageBase64,
+          mimeType: 'image/jpeg',
+          categories: categoryNames,
+        }),
+      })
+
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        throw new Error(
+          data?.error || 'Struk gagal dibaca oleh AI. Silakan isi manual.',
+        )
+      }
+
+      if (data.amount && Number(data.amount) > 0) {
+        setTxAmount(String(data.amount))
+      }
+
+      if (data.category && filteredCategories.length > 0) {
+        const target = data.category.toLowerCase()
+        const matched =
+          filteredCategories.find((c) => c.name.toLowerCase() === target) ||
+          filteredCategories.find(
+            (c) =>
+              c.name.toLowerCase().includes(target) ||
+              target.includes(c.name.toLowerCase()),
+          )
+        if (matched) {
+          setTxCategoryId(matched.id)
+        }
+      }
+
+      if (data.date) {
+        setTxDate(data.date)
+      }
+
+      if (data.notes || data.merchant) {
+        setTxDescription(data.notes || data.merchant)
+      }
+
+      setScanNotice(
+        data.amount > 0
+          ? 'Struk berhasil dibaca AI! Periksa kembali nominal & kategori sebelum menyimpan.'
+          : 'Foto struk terpasang, namun nominal tidak terbaca jelas. Silakan lengkapi manual.',
+      )
+    } catch (err) {
+      setErrorMessage(
+        err?.message ||
+          'Gagal membaca struk dengan AI. Foto tetap terlampir, silakan isi data secara manual.',
+      )
+    } finally {
+      setIsScanning(false)
+    }
   }
 
   const checkBudgetThreshold = async (categoryId) => {
@@ -389,6 +476,44 @@ export default function TransactionModal({
                 <span>Transfer</span>
               </button>
             </div>
+
+            {/* Tombol Menonjol Scan Struk (AI) khusus Pengeluaran/Pemasukan */}
+            {txType !== 'transfer' && (
+              <div className="space-y-2">
+                <label
+                  className={`flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-500/15 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/20 ${
+                    isScanning ? 'pointer-events-none opacity-75' : ''
+                  }`}
+                >
+                  {isScanning ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>Membaca struk dengan AI...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="h-4 w-4" />
+                      <Camera className="h-4 w-4" />
+                      <span>Scan Struk (AI)</span>
+                    </>
+                  )}
+                  <input
+                    id="scan-receipt-ai-input"
+                    type="file"
+                    accept="image/*"
+                    disabled={isScanning || isSaving}
+                    onChange={handleScanReceipt}
+                    className="hidden"
+                  />
+                </label>
+
+                {scanNotice && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] font-medium text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300">
+                    {scanNotice}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div>
               <label className="mb-1 block text-xs font-semibold text-slate-600">
