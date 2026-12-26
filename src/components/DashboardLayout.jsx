@@ -16,6 +16,7 @@ import {
   Sun,
   Target,
   User,
+  Users,
   Wallet,
   Wrench,
   X,
@@ -34,6 +35,7 @@ import {
   shouldAutoLockAfterInactivity,
 } from '../lib/security'
 import { supabase } from '../lib/supabase'
+import AdminUsersModal from './AdminUsersModal'
 import AgendaTab from './AgendaTab'
 import AnalysisTab from './AnalysisTab'
 import FinanceTab from './FinanceTab'
@@ -54,15 +56,34 @@ const NAV_TABS = [
   { id: 'analisis', label: 'Analisis', icon: PieChart },
 ]
 
-export default function DashboardLayout({ session }) {
+export default function DashboardLayout({ session, profile }) {
   const { workspaces, activeWorkspace, setActiveWorkspaceById } = useWorkspace()
+  const isAdmin = profile?.role === 'admin'
   const [activeTab, setActiveTab] = useState('beranda')
   const [isLoggingOut, setIsLoggingOut] = useState(false)
   const [logoutError, setLogoutError] = useState('')
   const [isQuickAddOpen, setIsQuickAddOpen] = useState(false)
   const [isWorkspaceModalOpen, setIsWorkspaceModalOpen] = useState(false)
+  const [isAdminUsersModalOpen, setIsAdminUsersModalOpen] = useState(false)
+  const [pendingUsersCount, setPendingUsersCount] = useState(0)
   const [financeRefreshKey, setFinanceRefreshKey] = useState(0)
   const [budgetAlertMessage, setBudgetAlertMessage] = useState('')
+
+  useEffect(() => {
+    if (!isAdmin || !supabase) return undefined
+    let active = true
+    supabase
+      .from('profiles')
+      .select('id', { count: 'exact', head: true })
+      .eq('status', 'pending')
+      .then(({ count }) => {
+        if (active) setPendingUsersCount(count || 0)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [isAdmin])
 
   // Kunci PIN Aplikasi & Pengaturan Keamanan/Data
   const [pinConfig, setPinConfig] = useState(() => getPinConfig())
@@ -362,6 +383,25 @@ export default function DashboardLayout({ session }) {
             </span>
           </button>
 
+          {isAdmin && (
+            <button
+              id="sidebar-admin-users-button"
+              type="button"
+              onClick={() => setIsAdminUsersModalOpen(true)}
+              className="flex w-full items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 transition-colors duration-200 hover:bg-slate-50 dark:border-slate-700/60 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:bg-slate-800"
+            >
+              <span className="flex items-center gap-2.5">
+                <Users className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+                <span>Kelola Pengguna</span>
+              </span>
+              {pendingUsersCount > 0 && (
+                <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-rose-600 px-1.5 text-[10px] font-bold text-white">
+                  {pendingUsersCount}
+                </span>
+              )}
+            </button>
+          )}
+
           <button
             id="sidebar-security-button"
             type="button"
@@ -449,6 +489,24 @@ export default function DashboardLayout({ session }) {
                   <Moon className="h-4 w-4" />
                 )}
               </button>
+
+              {isAdmin && (
+                <button
+                  id="mobile-admin-users-button"
+                  type="button"
+                  onClick={() => setIsAdminUsersModalOpen(true)}
+                  aria-label="Kelola Pengguna"
+                  title="Kelola Pengguna"
+                  className="relative inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 active:scale-[0.98]"
+                >
+                  <Users className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+                  {pendingUsersCount > 0 && (
+                    <span className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-600 px-1 text-[9px] font-bold text-white">
+                      {pendingUsersCount}
+                    </span>
+                  )}
+                </button>
+              )}
 
               <button
                 id="mobile-security-button"
@@ -683,6 +741,16 @@ export default function DashboardLayout({ session }) {
           onClose={() => setIsWorkspaceModalOpen(false)}
           userId={userId}
         />
+
+        {/* Modal Kelola Pengguna (Khusus Admin) */}
+        {isAdmin && (
+          <AdminUsersModal
+            isOpen={isAdminUsersModalOpen}
+            onClose={() => setIsAdminUsersModalOpen(false)}
+            currentUserId={userId}
+            onPendingCountChange={setPendingUsersCount}
+          />
+        )}
 
         {/* Layar Kunci PIN Full-Screen */}
         {isLocked && pinConfig.enabled && (
