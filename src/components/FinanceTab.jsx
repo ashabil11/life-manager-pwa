@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   AlertCircle,
+  Archive,
+  ArchiveRestore,
   ArrowDownLeft,
   ArrowLeftRight,
   ArrowUpRight,
@@ -13,6 +15,7 @@ import {
   Receipt,
   Search,
   Sparkles,
+  Tags,
   Trash2,
   Wallet,
   X,
@@ -93,12 +96,22 @@ export default function FinanceTab({
   const [isTxModalOpen, setIsTxModalOpen] = useState(false)
   const [deletingTxId, setDeletingTxId] = useState(null)
 
-  // Modal tambah/edit dompet
+  // Modal tambah/edit dompet & arsip
   const [isWalletModalOpen, setIsWalletModalOpen] = useState(false)
   const [editingWallet, setEditingWallet] = useState(null)
   const [walletName, setWalletName] = useState('')
   const [walletInitialBalance, setWalletInitialBalance] = useState('0')
   const [isSavingWallet, setIsSavingWallet] = useState(false)
+  const [showArchivedWallets, setShowArchivedWallets] = useState(false)
+
+  // Kelola Kategori Kustom
+  const [customCategories, setCustomCategories] = useState([])
+  const [isCatModalOpen, setIsCatModalOpen] = useState(false)
+  const [newCatName, setNewCatName] = useState('')
+  const [newCatType, setNewCatType] = useState('expense')
+  const [newCatColor, setNewCatColor] = useState('#10b981')
+  const [newCatIcon, setNewCatIcon] = useState('🏷️')
+  const [isSavingCat, setIsSavingCat] = useState(false)
 
   // Quick Presets (localStorage)
   const presetStorageKey = `lm_quick_presets_${userId || 'default'}`
@@ -151,21 +164,26 @@ export default function FinanceTab({
     if (!supabase || !userId) return
     setErrorMessage('')
     try {
-      const [walletsRes, categoriesRes, txRes] = await Promise.all([
-        supabase
-          .from('wallets')
-          .select('*')
-          .order('created_at', { ascending: true }),
-        supabase
-          .from('categories')
-          .select('*')
-          .order('created_at', { ascending: true }),
-        supabase
-          .from('transactions')
-          .select('*')
-          .order('transaction_date', { ascending: false })
-          .order('created_at', { ascending: false }),
-      ])
+      const [walletsRes, categoriesRes, customCatRes, txRes] =
+        await Promise.all([
+          supabase
+            .from('wallets')
+            .select('*')
+            .order('created_at', { ascending: true }),
+          supabase
+            .from('categories')
+            .select('*')
+            .order('created_at', { ascending: true }),
+          supabase
+            .from('custom_categories')
+            .select('*')
+            .order('created_at', { ascending: true }),
+          supabase
+            .from('transactions')
+            .select('*')
+            .order('transaction_date', { ascending: false })
+            .order('created_at', { ascending: false }),
+        ])
 
       if (walletsRes.error) throw walletsRes.error
       if (categoriesRes.error) throw categoriesRes.error
@@ -173,6 +191,7 @@ export default function FinanceTab({
 
       setWallets(walletsRes.data ?? [])
       setCategories(categoriesRes.data ?? [])
+      setCustomCategories(customCatRes.data ?? [])
       setTransactions(txRes.data ?? [])
     } catch (err) {
       setErrorMessage(
@@ -458,6 +477,89 @@ export default function FinanceTab({
     }
   }
 
+  const handleToggleArchiveWallet = async () => {
+    if (!supabase || !editingWallet || isSavingWallet) return
+    setIsSavingWallet(true)
+    setErrorMessage('')
+    try {
+      const nextArchived = !editingWallet.is_archived
+      const { error } = await supabase
+        .from('wallets')
+        .update({ is_archived: nextArchived })
+        .eq('id', editingWallet.id)
+      if (error) throw error
+      setIsWalletModalOpen(false)
+      setToastMessage(
+        nextArchived
+          ? `Dompet "${editingWallet.name}" diarsipkan.`
+          : `Dompet "${editingWallet.name}" dipulihkan.`,
+      )
+      setTimeout(() => setToastMessage(''), 3000)
+      await fetchFinanceData()
+    } catch (err) {
+      setErrorMessage(err?.message || 'Gagal mengubah status arsip dompet.')
+    } finally {
+      setIsSavingWallet(false)
+    }
+  }
+
+  const handleAddCustomCategory = async (e) => {
+    e.preventDefault()
+    if (!supabase || !userId || isSavingCat) return
+    const trimmed = newCatName.trim()
+    if (!trimmed) return
+
+    setIsSavingCat(true)
+    setErrorMessage('')
+    try {
+      const { error: customErr } = await supabase
+        .from('custom_categories')
+        .insert({
+          user_id: userId,
+          name: trimmed,
+          type: newCatType,
+          color: newCatColor,
+          icon: newCatIcon,
+        })
+      if (customErr) throw customErr
+
+      // Pastikan juga ada di tabel categories agar kompatibel dengan FK transactions.category_id
+      const alreadyExists = categories.some(
+        (c) =>
+          c.type === newCatType &&
+          c.name.toLowerCase() === trimmed.toLowerCase(),
+      )
+      if (!alreadyExists) {
+        await supabase.from('categories').insert({
+          user_id: userId,
+          name: trimmed,
+          type: newCatType,
+        })
+      }
+
+      setNewCatName('')
+      await fetchFinanceData()
+    } catch (err) {
+      setErrorMessage(err?.message || 'Gagal menambah kategori kustom.')
+    } finally {
+      setIsSavingCat(false)
+    }
+  }
+
+  const handleDeleteCustomCategory = async (cat) => {
+    if (!supabase) return
+    try {
+      const { error } = await supabase
+        .from('custom_categories')
+        .delete()
+        .eq('id', cat.id)
+      if (error) throw error
+      setCustomCategories((prev) => prev.filter((c) => c.id !== cat.id))
+    } catch (err) {
+      setErrorMessage(err?.message || 'Gagal menghapus kategori kustom.')
+    }
+  }
+
   // Quick Presets handlers
   const openAddPresetModal = () => {
     setPresetLabel('')
@@ -655,60 +757,106 @@ export default function FinanceTab({
 
         {/* Kartu Saldo Per Dompet */}
         <section className="space-y-2.5 lg:col-span-2">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-bold text-slate-900">Dompet Saya</h2>
-            <button
-              id="add-wallet-button"
-              type="button"
-              onClick={openAddWalletModal}
-              className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-700 transition hover:bg-slate-200/70"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>Dompet</span>
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                id="manage-categories-button"
+                type="button"
+                onClick={() => setIsCatModalOpen(true)}
+                className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-600 transition hover:bg-slate-200/70"
+              >
+                <Tags className="h-3.5 w-3.5" />
+                <span>Kelola Kategori</span>
+              </button>
+              <button
+                id="add-wallet-button"
+                type="button"
+                onClick={openAddWalletModal}
+                className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-700 transition hover:bg-slate-200/70"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Dompet</span>
+              </button>
+            </div>
           </div>
 
-          {wallets.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-slate-200 bg-white px-4 py-6 text-center text-xs text-slate-400">
-              Belum ada dompet. Klik tombol di atas untuk menambahkan dompet.
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              {wallets.map((wallet) => {
-                const currentBalance =
-                  walletBalances.get(wallet.id) ??
-                  (Number(wallet.initial_balance) || 0)
-                return (
-                  <div
-                    key={wallet.id}
-                    className="flex items-center justify-between rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-2xs"
-                  >
-                    <div className="flex min-w-0 items-center gap-3">
-                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700">
-                        <Wallet className="h-4 w-4" />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="truncate text-xs font-medium text-slate-500">
-                          {wallet.name}
-                        </p>
-                        <p className="truncate text-sm font-bold text-slate-900">
-                          {displayMoney(currentBalance)}
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => openEditWalletModal(wallet)}
-                      aria-label={`Edit dompet ${wallet.name}`}
-                      className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
-                    >
-                      <Edit3 className="h-3.5 w-3.5" />
-                    </button>
+          {(() => {
+            const archivedCount = wallets.filter((w) => w.is_archived).length
+            const displayedWallets = showArchivedWallets
+              ? wallets
+              : wallets.filter((w) => !w.is_archived)
+
+            return (
+              <>
+                {displayedWallets.length === 0 ? (
+                  <div className="rounded-2xl border border-dashed border-slate-200 bg-white px-4 py-6 text-center text-xs text-slate-400">
+                    Belum ada dompet aktif. Klik tombol di atas untuk
+                    menambahkan dompet.
                   </div>
-                )
-              })}
-            </div>
-          )}
+                ) : (
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    {displayedWallets.map((wallet) => {
+                      const currentBalance =
+                        walletBalances.get(wallet.id) ??
+                        (Number(wallet.initial_balance) || 0)
+                      return (
+                        <div
+                          key={wallet.id}
+                          className={`flex items-center justify-between rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-2xs ${
+                            wallet.is_archived ? 'opacity-65' : ''
+                          }`}
+                        >
+                          <div className="flex min-w-0 items-center gap-3">
+                            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700">
+                              <Wallet className="h-4 w-4" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <p className="truncate text-xs font-medium text-slate-500">
+                                  {wallet.name}
+                                </p>
+                                {wallet.is_archived && (
+                                  <span className="rounded-full bg-slate-100 px-1.5 py-0.5 text-[9px] font-semibold text-slate-500">
+                                    Arsip
+                                  </span>
+                                )}
+                              </div>
+                              <p className="truncate text-sm font-bold text-slate-900">
+                                {displayMoney(currentBalance)}
+                              </p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => openEditWalletModal(wallet)}
+                            aria-label={`Edit dompet ${wallet.name}`}
+                            className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+
+                {archivedCount > 0 && (
+                  <label className="inline-flex cursor-pointer items-center gap-2 pt-1 text-xs text-slate-500">
+                    <input
+                      type="checkbox"
+                      checked={showArchivedWallets}
+                      onChange={(e) => setShowArchivedWallets(e.target.checked)}
+                      className="h-3.5 w-3.5 rounded border-slate-300"
+                    />
+                    <span>
+                      Tampilkan Dompet Diarsipkan ({archivedCount})
+                    </span>
+                  </label>
+                )}
+              </>
+            )
+          })()}
         </section>
       </div>
 
@@ -1095,7 +1243,179 @@ export default function FinanceTab({
                   </span>
                 )}
               </button>
+
+              {editingWallet && (
+                <button
+                  type="button"
+                  onClick={handleToggleArchiveWallet}
+                  disabled={isSavingWallet}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white py-2.5 text-xs font-semibold text-slate-600 transition hover:bg-slate-50 disabled:opacity-60"
+                >
+                  {editingWallet.is_archived ? (
+                    <>
+                      <ArchiveRestore className="h-4 w-4 text-emerald-600" />
+                      <span>Pulihkan Dompet</span>
+                    </>
+                  ) : (
+                    <>
+                      <Archive className="h-4 w-4 text-amber-600" />
+                      <span>Arsipkan Dompet</span>
+                    </>
+                  )}
+                </button>
+              )}
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Kelola Kategori Kustom */}
+      {isCatModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 backdrop-blur-xs sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="cat-modal-title"
+        >
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <Tags className="h-4 w-4 text-slate-600" />
+                <h3
+                  id="cat-modal-title"
+                  className="text-base font-bold text-slate-900"
+                >
+                  Kelola Kategori Kustom
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsCatModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleAddCustomCategory}
+              className="mt-4 space-y-3 border-b border-slate-100 pb-4"
+            >
+              <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-100 p-1">
+                <button
+                  type="button"
+                  onClick={() => setNewCatType('expense')}
+                  className={`rounded-lg py-1.5 text-xs font-semibold transition ${
+                    newCatType === 'expense'
+                      ? 'bg-rose-600 text-white'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  Pengeluaran
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewCatType('income')}
+                  className={`rounded-lg py-1.5 text-xs font-semibold transition ${
+                    newCatType === 'income'
+                      ? 'bg-emerald-600 text-white'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  Pemasukan
+                </button>
+              </div>
+
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={newCatIcon}
+                  onChange={(e) => setNewCatIcon(e.target.value)}
+                  maxLength={4}
+                  aria-label="Ikon kategori"
+                  className="w-14 rounded-xl border border-slate-200 bg-slate-50 px-2 py-2 text-center text-base focus:border-slate-900 focus:outline-none"
+                />
+                <input
+                  type="text"
+                  required
+                  value={newCatName}
+                  onChange={(e) => setNewCatName(e.target.value)}
+                  placeholder="Nama kategori baru (misal: Hobi, Kopi)"
+                  className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                />
+                <input
+                  type="color"
+                  value={newCatColor}
+                  onChange={(e) => setNewCatColor(e.target.value)}
+                  aria-label="Warna kategori"
+                  className="h-10 w-10 cursor-pointer rounded-xl border border-slate-200 bg-transparent p-1"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={isSavingCat || !newCatName.trim()}
+                className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+              >
+                {isSavingCat ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <>
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Tambah Kategori</span>
+                  </>
+                )}
+              </button>
+            </form>
+
+            <div className="mt-4 space-y-2">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Kategori Kustom Anda ({customCategories.length})
+              </p>
+              {customCategories.length === 0 ? (
+                <p className="py-4 text-center text-xs text-slate-400">
+                  Belum ada kategori kustom.
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {customCategories.map((cat) => (
+                    <div
+                      key={cat.id}
+                      className="flex items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50 px-3 py-2"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span
+                          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-sm"
+                          style={{
+                            backgroundColor: `${cat.color || '#10b981'}20`,
+                          }}
+                        >
+                          {cat.icon || '🏷️'}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-semibold text-slate-900">
+                            {cat.name}
+                          </p>
+                          <p className="text-[10px] text-slate-400">
+                            {cat.type === 'income'
+                              ? 'Pemasukan'
+                              : 'Pengeluaran'}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteCustomCategory(cat)}
+                        aria-label={`Hapus kategori ${cat.name}`}
+                        className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

@@ -12,6 +12,7 @@ import {
   Loader2,
   Mic,
   MicOff,
+  ReceiptText,
   Wand2,
   Wrench,
 } from 'lucide-react'
@@ -41,6 +42,7 @@ export default function HomeTab({
   const [agendas, setAgendas] = useState([])
   const [schedules, setSchedules] = useState([])
   const [debts, setDebts] = useState([])
+  const [bills, setBills] = useState([])
 
   const [isLoading, setIsLoading] = useState(true)
   const [errorMessage, setErrorMessage] = useState('')
@@ -55,6 +57,8 @@ export default function HomeTab({
   const [isSavingParsed, setIsSavingParsed] = useState(false)
 
   const monthRange = useMemo(() => getCurrentMonthRange(), [])
+  const currentMonthKey = monthRange.start.slice(0, 7)
+  const todayDayOfMonth = new Date().getDate()
 
   const isSpeechSupported =
     typeof window !== 'undefined' &&
@@ -82,10 +86,11 @@ export default function HomeTab({
         agendasRes,
         schedulesRes,
         debtsRes,
+        billsRes,
       ] = await Promise.all([
         supabase
           .from('wallets')
-          .select('id, name, initial_balance')
+          .select('id, name, initial_balance, is_archived')
           .order('created_at', { ascending: true }),
         supabase
           .from('categories')
@@ -110,6 +115,10 @@ export default function HomeTab({
           .select('*')
           .neq('status', 'paid')
           .order('due_date', { ascending: true, nullsFirst: false }),
+        supabase
+          .from('recurring_bills')
+          .select('*')
+          .order('due_day', { ascending: true }),
       ])
 
       if (walletsRes.error) throw walletsRes.error
@@ -118,6 +127,7 @@ export default function HomeTab({
       if (agendasRes.error) throw agendasRes.error
       if (schedulesRes.error) throw schedulesRes.error
       if (debtsRes.error) throw debtsRes.error
+      if (billsRes.error) throw billsRes.error
 
       setWallets(walletsRes.data ?? [])
       setCategories(categoriesRes.data ?? [])
@@ -125,6 +135,7 @@ export default function HomeTab({
       setAgendas(agendasRes.data ?? [])
       setSchedules(schedulesRes.data ?? [])
       setDebts(debtsRes.data ?? [])
+      setBills(billsRes.data ?? [])
     } catch (err) {
       setErrorMessage(
         err?.message || 'Gagal memuat ringkasan Beranda dari Supabase.',
@@ -516,6 +527,64 @@ export default function HomeTab({
           </div>
         )}
       </section>
+
+      {/* Pengingat Tagihan Jatuh Tempo <= 3 Hari */}
+      {(() => {
+        const dueSoonBills = bills.filter(
+          (b) =>
+            b.is_active !== false &&
+            b.last_paid_month !== currentMonthKey &&
+            (Number(b.due_day) || 1) - todayDayOfMonth <= 3,
+        )
+        if (dueSoonBills.length === 0) return null
+        return (
+          <section className="rounded-2xl border border-amber-300/80 bg-amber-50/70 p-4 shadow-2xs dark:border-amber-500/30 dark:bg-amber-500/10">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ReceiptText className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+                <h2 className="text-sm font-bold text-slate-900 dark:text-amber-200">
+                  Tagihan Jatuh Tempo (&le; 3 Hari)
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigateTab?.('rencana')}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700 hover:underline dark:text-amber-300"
+              >
+                <span>Bayar di Rencana</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {dueSoonBills.map((bill) => {
+                const diff = (Number(bill.due_day) || 1) - todayDayOfMonth
+                return (
+                  <div
+                    key={bill.id}
+                    className="flex items-center justify-between gap-2 rounded-xl bg-white/90 px-3 py-2 text-xs dark:bg-slate-900/80"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-semibold text-slate-900">
+                        {bill.name}
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        {diff < 0
+                          ? `Terlewat (tgl ${bill.due_day})`
+                          : diff === 0
+                            ? 'Jatuh tempo hari ini'
+                            : `H-${diff} (tgl ${bill.due_day})`}
+                      </p>
+                    </div>
+                    <span className="shrink-0 font-bold text-amber-700 dark:text-amber-300">
+                      {displayMoney(bill.amount)}
+                    </span>
+                  </div>
+                )
+              })}
+            </div>
+          </section>
+        )
+      })()}
 
       {/* Grid 4 Kartu Ringkasan (1 kolom HP, 2 kolom Tablet/Laptop) */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">

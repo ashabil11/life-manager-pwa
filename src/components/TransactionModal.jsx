@@ -7,8 +7,10 @@ import {
   Loader2,
   Mic,
   MicOff,
+  Plus,
   Sparkles,
   Trash2,
+  Users,
   Wand2,
   X,
 } from 'lucide-react'
@@ -50,6 +52,11 @@ export default function TransactionModal({
   const [isListening, setIsListening] = useState(false)
   const [multiParsedItems, setMultiParsedItems] = useState([])
   const [isSavingBulk, setIsSavingBulk] = useState(false)
+  const [isSplitBill, setIsSplitBill] = useState(false)
+  const [myShareAmount, setMyShareAmount] = useState('')
+  const [splitFriends, setSplitFriends] = useState([
+    { id: '1', name: '', amount: '' },
+  ])
   const [isSaving, setIsSaving] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
 
@@ -67,6 +74,9 @@ export default function TransactionModal({
     setIsListening(false)
     setMultiParsedItems([])
     setIsSavingBulk(false)
+    setIsSplitBill(false)
+    setMyShareAmount('')
+    setSplitFriends([{ id: '1', name: '', amount: '' }])
     setTxType('expense')
     setTxAmount('')
     setTxDate(getTodayDateString())
@@ -75,10 +85,11 @@ export default function TransactionModal({
     setReceiptPreview('')
 
     const initializeChoices = (wList, cList) => {
-      setWallets(wList)
+      const activeWallets = (wList || []).filter((w) => !w.is_archived)
+      setWallets(activeWallets)
       setCategories(cList)
-      setTxWalletId(wList[0]?.id ?? '')
-      setTxDestWalletId(wList[1]?.id ?? wList[0]?.id ?? '')
+      setTxWalletId(activeWallets[0]?.id ?? '')
+      setTxDestWalletId(activeWallets[1]?.id ?? activeWallets[0]?.id ?? '')
       const firstExpense = cList.find((c) => c.type === 'expense')
       setTxCategoryId(firstExpense?.id ?? '')
     }
@@ -94,7 +105,7 @@ export default function TransactionModal({
     Promise.all([
       supabase
         .from('wallets')
-        .select('id, name')
+        .select('id, name, is_archived')
         .order('created_at', { ascending: true }),
       supabase
         .from('categories')
@@ -561,6 +572,30 @@ export default function TransactionModal({
       const { error } = await supabase.from('transactions').insert(payload)
       if (error) throw error
 
+      // Jika Patungan / Split Bill aktif pada Pengeluaran, otomatis catat piutang ke tabel debts
+      if (txType === 'expense' && isSplitBill) {
+        const validFriends = splitFriends.filter(
+          (f) => f.name.trim() && Number(f.amount) > 0,
+        )
+        if (validFriends.length > 0) {
+          const catName =
+            categories.find((c) => c.id === txCategoryId)?.name || 'Patungan'
+          const baseDesc = txDescription.trim() || catName
+          const debtPayloads = validFriends.map((f) => ({
+            user_id: userId,
+            type: 'piutang',
+            person_name: f.name.trim(),
+            amount: Number(f.amount),
+            description: `Patungan: ${baseDesc}`,
+            status: 'unpaid',
+          }))
+          const { error: debtErr } = await supabase
+            .from('debts')
+            .insert(debtPayloads)
+          if (debtErr) throw debtErr
+        }
+      }
+
       if (txType === 'expense' && txCategoryId) {
         await checkBudgetThreshold(txCategoryId)
       }
@@ -939,6 +974,128 @@ export default function TransactionModal({
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
               />
             </div>
+
+            {/* Opsi Patungan / Split Bill khusus Pengeluaran */}
+            {txType === 'expense' && (
+              <div className="space-y-3 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3.5 dark:border-slate-700/70 dark:bg-slate-800/50">
+                <label className="flex cursor-pointer items-center gap-2.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={isSplitBill}
+                    onChange={(e) => setIsSplitBill(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300"
+                  />
+                  <Users className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+                  <span>Patungan / Split Bill (Catat sisa sebagai Piutang)</span>
+                </label>
+
+                {isSplitBill && (
+                  <div className="space-y-2.5 pt-1">
+                    <div className="flex items-end gap-2">
+                      <div className="flex-1">
+                        <label className="mb-1 block text-[11px] font-semibold text-slate-500">
+                          Porsi Saya (Rp)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          value={myShareAmount}
+                          onChange={(e) => setMyShareAmount(e.target.value)}
+                          placeholder="0"
+                          className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-900 focus:border-slate-900 focus:outline-none"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const total = Number(txAmount) || 0
+                          const count = 1 + splitFriends.length
+                          if (total <= 0 || count <= 1) return
+                          const perPerson = Math.round(total / count)
+                          setMyShareAmount(String(perPerson))
+                          setSplitFriends((prev) =>
+                            prev.map((f) => ({
+                              ...f,
+                              amount: String(perPerson),
+                            })),
+                          )
+                        }}
+                        className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-[11px] font-semibold text-sky-700 hover:bg-sky-100 dark:border-sky-500/30 dark:bg-sky-500/15 dark:text-sky-300"
+                      >
+                        Bagi Rata
+                      </button>
+                    </div>
+
+                    <div className="space-y-2">
+                      <p className="text-[11px] font-semibold text-slate-500">
+                        Bagian Teman (otomatis masuk Piutang):
+                      </p>
+                      {splitFriends.map((friend, idx) => (
+                        <div key={friend.id} className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={friend.name}
+                            onChange={(e) =>
+                              setSplitFriends((prev) =>
+                                prev.map((f, i) =>
+                                  i === idx ? { ...f, name: e.target.value } : f,
+                                ),
+                              )
+                            }
+                            placeholder={`Nama teman ${idx + 1}`}
+                            className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
+                          />
+                          <input
+                            type="number"
+                            min="0"
+                            value={friend.amount}
+                            onChange={(e) =>
+                              setSplitFriends((prev) =>
+                                prev.map((f, i) =>
+                                  i === idx
+                                    ? { ...f, amount: e.target.value }
+                                    : f,
+                                ),
+                              )
+                            }
+                            placeholder="Rp"
+                            className="w-24 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:border-slate-900 focus:outline-none"
+                          />
+                          {splitFriends.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSplitFriends((prev) =>
+                                  prev.filter((_, i) => i !== idx),
+                                )
+                              }
+                              aria-label="Hapus teman"
+                              className="rounded-lg p-1.5 text-slate-400 hover:text-rose-600"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      ))}
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSplitFriends((prev) => [
+                            ...prev,
+                            { id: String(Date.now()), name: '', amount: '' },
+                          ])
+                        }
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 hover:text-slate-900 dark:text-slate-300"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>Tambah Teman</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Lampiran Foto Struk */}
             <div>

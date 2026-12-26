@@ -8,6 +8,7 @@ import {
   Loader2,
   PiggyBank,
   Plus,
+  ReceiptText,
   Target,
   Trash2,
   X,
@@ -24,6 +25,7 @@ const SUB_TABS = [
   { id: 'anggaran', label: 'Anggaran', icon: Target },
   { id: 'tabungan', label: 'Tabungan', icon: PiggyBank },
   { id: 'utang', label: 'Utang/Piutang', icon: HandCoins },
+  { id: 'tagihan', label: 'Tagihan', icon: ReceiptText },
 ]
 
 export default function PlanningTab({
@@ -83,7 +85,26 @@ export default function PlanningTab({
   const [settleWalletId, setSettleWalletId] = useState('')
   const [isSettlingDebt, setIsSettlingDebt] = useState(false)
 
+  // 4. Recurring Bills state
+  const [bills, setBills] = useState([])
+  const [isBillModalOpen, setIsBillModalOpen] = useState(false)
+  const [editingBill, setEditingBill] = useState(null)
+  const [billName, setBillName] = useState('')
+  const [billAmount, setBillAmount] = useState('')
+  const [billCategory, setBillCategory] = useState('')
+  const [billDueDay, setBillDueDay] = useState('1')
+  const [billNotes, setBillNotes] = useState('')
+  const [isSavingBill, setIsSavingBill] = useState(false)
+
+  // Pay Bill modal
+  const [payingBill, setPayingBill] = useState(null)
+  const [payBillAmount, setPayBillAmount] = useState('')
+  const [payBillWalletId, setPayBillWalletId] = useState('')
+  const [isPayingBill, setIsPayingBill] = useState(false)
+
   const monthRange = useMemo(() => getCurrentMonthRange(), [])
+  const currentMonthKey = monthRange.start.slice(0, 7)
+  const todayDayOfMonth = new Date().getDate()
 
   const displayMoney = (amount) =>
     hideBalances ? 'Rp •••••••' : formatRupiah(amount)
@@ -104,10 +125,11 @@ export default function PlanningTab({
         budgetsRes,
         goalsRes,
         debtsRes,
+        billsRes,
       ] = await Promise.all([
         supabase
           .from('wallets')
-          .select('id, name')
+          .select('id, name, is_archived')
           .order('created_at', { ascending: true }),
         supabase
           .from('categories')
@@ -132,6 +154,10 @@ export default function PlanningTab({
           .select('*')
           .order('due_date', { ascending: true, nullsFirst: false })
           .order('created_at', { ascending: false }),
+        supabase
+          .from('recurring_bills')
+          .select('*')
+          .order('due_day', { ascending: true }),
       ])
 
       if (walletsRes.error) throw walletsRes.error
@@ -140,13 +166,15 @@ export default function PlanningTab({
       if (budgetsRes.error) throw budgetsRes.error
       if (goalsRes.error) throw goalsRes.error
       if (debtsRes.error) throw debtsRes.error
+      if (billsRes.error) throw billsRes.error
 
-      setWallets(walletsRes.data ?? [])
+      setWallets((walletsRes.data ?? []).filter((w) => !w.is_archived))
       setCategories(categoriesRes.data ?? [])
       setMonthExpenses(txRes.data ?? [])
       setBudgets(budgetsRes.data ?? [])
       setGoals(goalsRes.data ?? [])
       setDebts(debtsRes.data ?? [])
+      setBills(billsRes.data ?? [])
     } catch (err) {
       setErrorMessage(
         err?.message || 'Gagal memuat data perencanaan dari Supabase.',
@@ -526,6 +554,136 @@ export default function PlanningTab({
     [debts, debtFilter],
   )
 
+  // ==================== 4. RECURRING BILLS HANDLERS ====================
+  const openAddBillModal = () => {
+    setEditingBill(null)
+    setBillName('')
+    setBillAmount('')
+    setBillCategory(expenseCategories[0]?.name ?? 'Lainnya')
+    setBillDueDay('1')
+    setBillNotes('')
+    setIsBillModalOpen(true)
+  }
+
+  const openEditBillModal = (bill) => {
+    setEditingBill(bill)
+    setBillName(bill.name || '')
+    setBillAmount(String(bill.amount ?? ''))
+    setBillCategory(bill.category || expenseCategories[0]?.name || 'Lainnya')
+    setBillDueDay(String(bill.due_day ?? 1))
+    setBillNotes(bill.notes || '')
+    setIsBillModalOpen(true)
+  }
+
+  const handleSaveBill = async (e) => {
+    e.preventDefault()
+    if (!supabase || !userId || isSavingBill) return
+    const trimmedName = billName.trim()
+    const numericAmt = Number(billAmount)
+    const numericDay = Math.min(31, Math.max(1, Number(billDueDay) || 1))
+    if (!trimmedName || !numericAmt || numericAmt <= 0) {
+      setErrorMessage('Nama tagihan dan nominal (> 0) wajib diisi.')
+      return
+    }
+
+    setIsSavingBill(true)
+    setErrorMessage('')
+    try {
+      const payload = {
+        name: trimmedName,
+        amount: numericAmt,
+        category: billCategory.trim() || 'Lainnya',
+        due_day: numericDay,
+        notes: billNotes.trim() || null,
+        is_active: true,
+      }
+      if (editingBill) {
+        const { error } = await supabase
+          .from('recurring_bills')
+          .update(payload)
+          .eq('id', editingBill.id)
+        if (error) throw error
+      } else {
+        const { error } = await supabase
+          .from('recurring_bills')
+          .insert({ ...payload, user_id: userId })
+        if (error) throw error
+      }
+      setIsBillModalOpen(false)
+      await fetchPlanningData()
+    } catch (err) {
+      setErrorMessage(err?.message || 'Gagal menyimpan tagihan rutin.')
+    } finally {
+      setIsSavingBill(false)
+    }
+  }
+
+  const handleDeleteBill = async (id) => {
+    if (!supabase) return
+    try {
+      const { error } = await supabase
+        .from('recurring_bills')
+        .delete()
+        .eq('id', id)
+      if (error) throw error
+      setBills((prev) => prev.filter((b) => b.id !== id))
+    } catch (err) {
+      setErrorMessage(err?.message || 'Gagal menghapus tagihan.')
+    }
+  }
+
+  const openPayBillModal = (bill) => {
+    setPayingBill(bill)
+    setPayBillAmount(String(bill.amount ?? ''))
+    setPayBillWalletId(wallets[0]?.id ?? '')
+  }
+
+  const handleConfirmPayBill = async (e) => {
+    e.preventDefault()
+    if (!supabase || !userId || !payingBill || isPayingBill) return
+    const numericAmt = Number(payBillAmount)
+    if (!numericAmt || numericAmt <= 0) {
+      setErrorMessage('Nominal pembayaran harus lebih dari 0.')
+      return
+    }
+
+    setIsPayingBill(true)
+    setErrorMessage('')
+    try {
+      if (payBillWalletId) {
+        const categoryId = await ensureCategoryId(
+          payingBill.category || 'Tagihan',
+          'expense',
+        )
+        const { error: txErr } = await supabase.from('transactions').insert({
+          user_id: userId,
+          wallet_id: payBillWalletId,
+          category_id: categoryId,
+          type: 'expense',
+          amount: numericAmt,
+          transaction_date: getTodayDateString(),
+          description: `Tagihan: ${payingBill.name}${payingBill.notes ? ` (${payingBill.notes})` : ''}`,
+        })
+        if (txErr) throw txErr
+        onFinanceChanged?.()
+      }
+
+      const { error: updateErr } = await supabase
+        .from('recurring_bills')
+        .update({ last_paid_month: currentMonthKey })
+        .eq('id', payingBill.id)
+      if (updateErr) throw updateErr
+
+      setPayingBill(null)
+      showToast(`Tagihan "${payingBill.name}" berhasil dibayar & dicatat!`)
+      await fetchPlanningData()
+    } catch (err) {
+      setErrorMessage(err?.message || 'Gagal memproses pembayaran tagihan.')
+    } finally {
+      setIsPayingBill(false)
+    }
+  }
+
   if (isLoading) {
     return (
       <div className="flex flex-col items-center justify-center py-16 text-slate-500">
@@ -554,7 +712,7 @@ export default function PlanningTab({
       )}
 
       {/* Sub-tab Selector */}
-      <div className="grid grid-cols-3 gap-1.5 rounded-2xl bg-slate-200/70 p-1.5">
+      <div className="grid grid-cols-2 gap-1.5 rounded-2xl bg-slate-200/70 p-1.5 sm:grid-cols-4">
         {SUB_TABS.map((tab) => {
           const Icon = tab.icon
           const active = subTab === tab.id
@@ -960,6 +1118,326 @@ export default function PlanningTab({
             </div>
           )}
         </section>
+      )}
+
+      {/* ==================== SUB-TAB 4: TAGIHAN RUTIN ==================== */}
+      {subTab === 'tagihan' && (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">
+                Tagihan Rutin ({monthRange.label})
+              </h2>
+              <p className="text-[11px] text-slate-400">
+                {bills.length} tagihan bulanan tercatat
+              </p>
+            </div>
+            <button
+              id="add-bill-button"
+              type="button"
+              onClick={openAddBillModal}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Tagihan</span>
+            </button>
+          </div>
+
+          {bills.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-xs text-slate-400">
+              Belum ada tagihan rutin (listrik, WiFi, langganan, dll). Klik
+              &quot;+ Tagihan&quot; untuk menambahkan.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              {bills.map((bill) => {
+                const isPaid = bill.last_paid_month === currentMonthKey
+                const dueDay = Number(bill.due_day) || 1
+                const diffDays = dueDay - todayDayOfMonth
+                const isOverdue = !isPaid && diffDays < 0
+                const isSoon = !isPaid && diffDays >= 0 && diffDays <= 3
+
+                const badgeClass = isPaid
+                  ? 'bg-emerald-100 text-emerald-700'
+                  : isOverdue
+                    ? 'bg-rose-100 text-rose-700'
+                    : isSoon
+                      ? 'bg-amber-100 text-amber-800'
+                      : 'bg-slate-100 text-slate-600'
+
+                const badgeText = isPaid
+                  ? 'Sudah Dibayar'
+                  : isOverdue
+                    ? `Terlewat (tgl ${dueDay})`
+                    : isSoon
+                      ? diffDays === 0
+                        ? 'Jatuh tempo hari ini'
+                        : `H-${diffDays} (tgl ${dueDay})`
+                      : `Jatuh Tempo tgl ${dueDay}`
+
+                return (
+                  <div
+                    key={bill.id}
+                    className={`rounded-2xl border bg-white p-4 shadow-2xs ${
+                      isOverdue
+                        ? 'border-rose-200'
+                        : isSoon
+                          ? 'border-amber-200'
+                          : 'border-slate-200/80'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <span
+                          className={`inline-block rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${badgeClass}`}
+                        >
+                          {badgeText}
+                        </span>
+                        <h3 className="mt-1.5 truncate text-sm font-bold text-slate-900">
+                          {bill.name}
+                        </h3>
+                        <p className="text-[11px] text-slate-400">
+                          {bill.category || 'Tagihan'}
+                          {bill.notes ? ` • ${bill.notes}` : ''}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => openEditBillModal(bill)}
+                          aria-label={`Edit tagihan ${bill.name}`}
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteBill(bill.id)}
+                          aria-label={`Hapus tagihan ${bill.name}`}
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="mt-3 flex items-center justify-between gap-2">
+                      <p className="text-base font-bold text-slate-900">
+                        {displayMoney(bill.amount)}
+                      </p>
+                      {!isPaid && (
+                        <button
+                          type="button"
+                          onClick={() => openPayBillModal(bill)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          <span>Bayar Sekarang</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* ==================== MODAL TAMBAH/EDIT TAGIHAN ==================== */}
+      {isBillModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 backdrop-blur-xs sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-base font-bold text-slate-900">
+                {editingBill ? 'Edit Tagihan Rutin' : 'Tambah Tagihan Rutin'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsBillModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveBill} className="mt-4 space-y-3.5">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Nama Tagihan
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={billName}
+                  onChange={(e) => setBillName(e.target.value)}
+                  placeholder="Contoh: WiFi Indihome, Listrik PLN, Spotify"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-600">
+                    Estimasi Nominal (Rp)
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    required
+                    value={billAmount}
+                    onChange={(e) => setBillAmount(e.target.value)}
+                    placeholder="350000"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-600">
+                    Tgl Jatuh Tempo (1-31)
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="31"
+                    required
+                    value={billDueDay}
+                    onChange={(e) => setBillDueDay(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Kategori
+                </label>
+                {expenseCategories.length > 0 ? (
+                  <select
+                    value={billCategory}
+                    onChange={(e) => setBillCategory(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                  >
+                    {expenseCategories.map((c) => (
+                      <option key={c.id} value={c.name}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    value={billCategory}
+                    onChange={(e) => setBillCategory(e.target.value)}
+                    placeholder="Tagihan"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                  />
+                )}
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Catatan (Opsional)
+                </label>
+                <input
+                  type="text"
+                  value={billNotes}
+                  onChange={(e) => setBillNotes(e.target.value)}
+                  placeholder="Contoh: No. Pelanggan 123456"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={isSavingBill}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 py-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+              >
+                {isSavingBill ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <span>Simpan Tagihan</span>
+                )}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL BAYAR TAGIHAN ==================== */}
+      {payingBill && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 backdrop-blur-xs sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Bayar Tagihan
+                </h3>
+                <p className="text-xs text-slate-500">{payingBill.name}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPayingBill(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={handleConfirmPayBill} className="mt-4 space-y-3.5">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Nominal Bayar (Rp) — bisa disesuaikan
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  required
+                  value={payBillAmount}
+                  onChange={(e) => setPayBillAmount(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none"
+                />
+              </div>
+
+              {wallets.length > 0 && (
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-600">
+                    Potong dari Dompet
+                  </label>
+                  <select
+                    value={payBillWalletId}
+                    onChange={(e) => setPayBillWalletId(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                  >
+                    {wallets.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={isPayingBill}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-3 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-60"
+              >
+                {isPayingBill ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <span>Konfirmasi Bayar</span>
+                )}
+              </button>
+            </form>
+          </div>
+        </div>
       )}
 
       {/* ==================== MODAL ANGGARAN ==================== */}
