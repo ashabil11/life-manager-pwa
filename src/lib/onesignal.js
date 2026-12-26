@@ -1,5 +1,10 @@
 const ONESIGNAL_APP_ID = import.meta.env.VITE_ONESIGNAL_APP_ID?.trim() || ''
 
+const DEFAULT_TIMEOUT_MS = 8000
+const CDN_LOAD_TIMEOUT_MS = 5000
+const DEFAULT_TIMEOUT_MESSAGE =
+  'Koneksi ke OneSignal timeout. Pastikan AdBlocker mati dan Service Worker aktif.'
+
 export const isOneSignalConfigured = Boolean(ONESIGNAL_APP_ID)
 
 export function isBrowserNotificationSupported() {
@@ -7,10 +12,36 @@ export function isBrowserNotificationSupported() {
   return 'Notification' in window && 'serviceWorker' in navigator
 }
 
-function waitForOneSignal(timeoutMs = 8000) {
+export function withTimeout(
+  promise,
+  ms = DEFAULT_TIMEOUT_MS,
+  message = DEFAULT_TIMEOUT_MESSAGE,
+) {
+  let timerId
+  const timeoutPromise = new Promise((_, reject) => {
+    timerId = setTimeout(() => {
+      reject(new Error(message))
+    }, ms)
+  })
+
+  return Promise.race([Promise.resolve(promise), timeoutPromise]).finally(() => {
+    clearTimeout(timerId)
+  })
+}
+
+function waitForOneSignal(timeoutMs = CDN_LOAD_TIMEOUT_MS) {
   return new Promise((resolve, reject) => {
     if (typeof window === 'undefined') {
       reject(new Error('OneSignal hanya berjalan di browser.'))
+      return
+    }
+
+    // Jika SDK sudah ter-load dan siap di window.OneSignal
+    if (
+      window.OneSignal &&
+      typeof window.OneSignal.init === 'function'
+    ) {
+      resolve(window.OneSignal)
       return
     }
 
@@ -20,7 +51,7 @@ function waitForOneSignal(timeoutMs = 8000) {
         settled = true
         reject(
           new Error(
-            'SDK OneSignal gagal dimuat. Periksa koneksi internet atau pemblokir iklan Anda.',
+            'SDK OneSignal tidak termuat dari CDN dalam 5 detik. Kemungkinan terblokir AdBlocker atau jaringan bermasalah.',
           ),
         )
       }
@@ -42,18 +73,26 @@ export async function initOneSignal() {
   if (!isBrowserNotificationSupported()) return null
 
   if (window.__oneSignalInitPromise) {
-    return window.__oneSignalInitPromise
+    return withTimeout(
+      window.__oneSignalInitPromise,
+      DEFAULT_TIMEOUT_MS,
+      DEFAULT_TIMEOUT_MESSAGE,
+    )
   }
 
-  window.__oneSignalInitPromise = (async () => {
-    const OneSignal = await waitForOneSignal()
+  const initFlow = (async () => {
+    const OneSignal = await waitForOneSignal(CDN_LOAD_TIMEOUT_MS)
     try {
-      await OneSignal.init({
-        appId: ONESIGNAL_APP_ID,
-        serviceWorkerPath: 'onesignal/OneSignalSDKWorker.js',
-        serviceWorkerParam: { scope: '/onesignal/' },
-        allowLocalhostAsSecureOrigin: true,
-      })
+      await withTimeout(
+        OneSignal.init({
+          appId: ONESIGNAL_APP_ID,
+          serviceWorkerPath: 'onesignal/OneSignalSDKWorker.js',
+          serviceWorkerParam: { scope: '/onesignal/' },
+          allowLocalhostAsSecureOrigin: true,
+        }),
+        DEFAULT_TIMEOUT_MS,
+        DEFAULT_TIMEOUT_MESSAGE,
+      )
     } catch (err) {
       const msg = (err?.message || String(err || '')).toLowerCase()
       if (!msg.includes('already initialized')) {
@@ -66,7 +105,8 @@ export async function initOneSignal() {
     throw err
   })
 
-  return window.__oneSignalInitPromise
+  window.__oneSignalInitPromise = initFlow
+  return withTimeout(initFlow, DEFAULT_TIMEOUT_MS, DEFAULT_TIMEOUT_MESSAGE)
 }
 
 export async function getNotificationStatus() {
@@ -91,7 +131,11 @@ export async function getNotificationStatus() {
     }
   }
 
-  const OneSignal = await initOneSignal()
+  const OneSignal = await withTimeout(
+    initOneSignal(),
+    DEFAULT_TIMEOUT_MS,
+    DEFAULT_TIMEOUT_MESSAGE,
+  )
   const optedIn = Boolean(OneSignal?.User?.PushSubscription?.optedIn)
   const permission =
     typeof window !== 'undefined' && 'Notification' in window
@@ -107,24 +151,44 @@ export async function getNotificationStatus() {
 }
 
 export async function enableNotifications() {
-  const OneSignal = await initOneSignal()
+  const OneSignal = await withTimeout(
+    initOneSignal(),
+    DEFAULT_TIMEOUT_MS,
+    DEFAULT_TIMEOUT_MESSAGE,
+  )
   if (!OneSignal) {
     throw new Error('OneSignal belum siap atau tidak didukung di browser ini.')
   }
 
-  await OneSignal.Notifications.requestPermission()
-  await OneSignal.User.PushSubscription.optIn()
+  await withTimeout(
+    OneSignal.Notifications.requestPermission(),
+    DEFAULT_TIMEOUT_MS,
+    DEFAULT_TIMEOUT_MESSAGE,
+  )
+  await withTimeout(
+    OneSignal.User.PushSubscription.optIn(),
+    DEFAULT_TIMEOUT_MS,
+    DEFAULT_TIMEOUT_MESSAGE,
+  )
 
   return getNotificationStatus()
 }
 
 export async function disableNotifications() {
-  const OneSignal = await initOneSignal()
+  const OneSignal = await withTimeout(
+    initOneSignal(),
+    DEFAULT_TIMEOUT_MS,
+    DEFAULT_TIMEOUT_MESSAGE,
+  )
   if (!OneSignal) {
     throw new Error('OneSignal belum siap atau tidak didukung di browser ini.')
   }
 
-  await OneSignal.User.PushSubscription.optOut()
+  await withTimeout(
+    OneSignal.User.PushSubscription.optOut(),
+    DEFAULT_TIMEOUT_MS,
+    DEFAULT_TIMEOUT_MESSAGE,
+  )
 
   return getNotificationStatus()
 }
