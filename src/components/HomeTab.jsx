@@ -41,8 +41,11 @@ export default function HomeTab({
   onToggleHideBalances,
   onNavigateTab,
   onFinanceChanged,
+  notificationPrefs = { enabled: true, bills: true },
 }) {
   const { activeWorkspace } = useWorkspace()
+  const billsReminderEnabled =
+    notificationPrefs?.enabled !== false && notificationPrefs?.bills !== false
   const [wallets, setWallets] = useState([])
   const [categories, setCategories] = useState([])
   const [transactions, setTransactions] = useState([])
@@ -176,6 +179,7 @@ export default function HomeTab({
           (Number(b.due_day) || 1) - todayDayOfMonth <= 3,
       )
       if (
+        billsReminderEnabled &&
         dueSoon.length > 0 &&
         typeof window !== 'undefined' &&
         'Notification' in window &&
@@ -593,6 +597,7 @@ export default function HomeTab({
 
       {/* Pengingat Tagihan Jatuh Tempo <= 3 Hari */}
       {(() => {
+        if (!billsReminderEnabled) return null
         const dueSoonBills = bills.filter(
           (b) =>
             b.is_active !== false &&

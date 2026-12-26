@@ -31,7 +31,7 @@ export default function App() {
     try {
       const { data, error } = await supabase
         .from('profiles')
-        .select('id, email, full_name, role, status')
+        .select('id, email, full_name, role, status, notification_prefs')
         .eq('id', user.id)
         .maybeSingle()
 
@@ -155,7 +155,11 @@ export default function App() {
 
   return (
     <WorkspaceProvider userId={session.user.id}>
-      <DashboardLayout session={session} profile={profile} />
+      <DashboardLayout
+        session={session}
+        profile={profile}
+        onProfileUpdate={setProfile}
+      />
     </WorkspaceProvider>
   )
 }

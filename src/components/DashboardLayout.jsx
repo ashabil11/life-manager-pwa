@@ -56,7 +56,11 @@ const NAV_TABS = [
   { id: 'analisis', label: 'Analisis', icon: PieChart },
 ]
 
-export default function DashboardLayout({ session, profile }) {
+export default function DashboardLayout({
+  session,
+  profile,
+  onProfileUpdate,
+}) {
   const { workspaces, activeWorkspace, setActiveWorkspaceById } = useWorkspace()
   const isAdmin = profile?.role === 'admin'
   const [activeTab, setActiveTab] = useState('beranda')
@@ -68,6 +72,31 @@ export default function DashboardLayout({ session, profile }) {
   const [pendingUsersCount, setPendingUsersCount] = useState(0)
   const [financeRefreshKey, setFinanceRefreshKey] = useState(0)
   const [budgetAlertMessage, setBudgetAlertMessage] = useState('')
+
+  // Preferensi Notifikasi dari profiles.notification_prefs
+  const [notifPrefs, setNotifPrefs] = useState(() => ({
+    enabled: profile?.notification_prefs?.enabled ?? true,
+    bills: profile?.notification_prefs?.bills ?? true,
+    agendas: profile?.notification_prefs?.agendas ?? true,
+    services: profile?.notification_prefs?.services ?? true,
+    habits: profile?.notification_prefs?.habits ?? true,
+    reminder_time: profile?.notification_prefs?.reminder_time || '08:00',
+  }))
+  const [isSavingPrefs, setIsSavingPrefs] = useState(false)
+  const [prefsNotice, setPrefsNotice] = useState('')
+
+  useEffect(() => {
+    if (profile?.notification_prefs) {
+      setNotifPrefs({
+        enabled: profile.notification_prefs.enabled ?? true,
+        bills: profile.notification_prefs.bills ?? true,
+        agendas: profile.notification_prefs.agendas ?? true,
+        services: profile.notification_prefs.services ?? true,
+        habits: profile.notification_prefs.habits ?? true,
+        reminder_time: profile.notification_prefs.reminder_time || '08:00',
+      })
+    }
+  }, [profile?.notification_prefs])
 
   useEffect(() => {
     if (!isAdmin || !supabase) return undefined
@@ -224,20 +253,84 @@ export default function DashboardLayout({ session, profile }) {
   }
 
   const handleToggleNotification = async () => {
-    if (!isOneSignalConfigured || isNotifLoading) return
+    if (isNotifLoading) return
     setIsNotifLoading(true)
     setNotifError('')
+    setPrefsNotice('')
     try {
-      const nextStatus = notifState.optedIn
-        ? await disableNotifications()
-        : await enableNotifications()
-      setNotifState(nextStatus)
+      if (
+        !notifState.optedIn &&
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        window.Notification.permission !== 'granted'
+      ) {
+        const perm = await window.Notification.requestPermission()
+        setNotifState((prev) => ({ ...prev, permission: perm }))
+      }
+
+      if (isOneSignalConfigured) {
+        const nextStatus = notifState.optedIn
+          ? await disableNotifications()
+          : await enableNotifications()
+        setNotifState(nextStatus)
+      }
     } catch (err) {
       setNotifError(
         err?.message || 'Gagal mengubah pengaturan notifikasi. Coba lagi.',
       )
     } finally {
       setIsNotifLoading(false)
+    }
+  }
+
+  const handleSaveNotificationPrefs = async () => {
+    if (!supabase || !userId || isSavingPrefs) return
+    setIsSavingPrefs(true)
+    setNotifError('')
+    setPrefsNotice('')
+    try {
+      const { error } = await supabase
+        .from('profiles')
+        .update({ notification_prefs: notifPrefs })
+        .eq('id', userId)
+      if (error) throw error
+
+      if (onProfileUpdate && profile) {
+        onProfileUpdate({ ...profile, notification_prefs: notifPrefs })
+      }
+      setPrefsNotice('Pengaturan notifikasi berhasil disimpan!')
+      setTimeout(() => setPrefsNotice(''), 3000)
+    } catch (err) {
+      setNotifError(err?.message || 'Gagal menyimpan pengaturan notifikasi.')
+    } finally {
+      setIsSavingPrefs(false)
+    }
+  }
+
+  const handleSendTestNotification = () => {
+    setNotifError('')
+    setPrefsNotice('')
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setNotifError('Browser ini tidak mendukung notifikasi.')
+      return
+    }
+    if (window.Notification.permission !== 'granted') {
+      setNotifError(
+        'Izin notifikasi belum aktif. Klik "Aktifkan Notifikasi" terlebih dahulu.',
+      )
+      return
+    }
+    try {
+      new window.Notification('Tes Notifikasi — My Life Manager', {
+        body: `Notifikasi aktif! Pengingat harian dijadwalkan pukul ${notifPrefs.reminder_time}.`,
+        icon: '/pwa-192x192.png',
+      })
+      setPrefsNotice('Tes notifikasi berhasil dikirim!')
+      setTimeout(() => setPrefsNotice(''), 3000)
+    } catch {
+      setNotifError(
+        'Browser membatasi notifikasi langsung. Pastikan PWA terpasang di Home Screen.',
+      )
     }
   }
 
@@ -676,6 +769,7 @@ export default function DashboardLayout({ session, profile }) {
               onToggleHideBalances={toggleHideBalances}
               onNavigateTab={setActiveTab}
               onFinanceChanged={() => setFinanceRefreshKey((k) => k + 1)}
+              notificationPrefs={notifPrefs}
             />
           )}
           {activeTab === 'keuangan' && (
@@ -851,99 +945,183 @@ export default function DashboardLayout({ session, profile }) {
             </div>
 
             <div className="mt-4 space-y-3.5">
-              {!isOneSignalConfigured ? (
-                <div className="flex items-start gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-xs leading-relaxed text-amber-800">
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-                  <div>
-                    <p className="font-semibold text-amber-900">
-                      OneSignal App ID belum diatur
-                    </p>
-                    <p className="mt-0.5">
-                      Tambahkan{' '}
-                      <code className="font-mono">VITE_ONESIGNAL_APP_ID</code>{' '}
-                      di environment variables (lokal maupun Vercel) untuk
-                      mengaktifkan push notification.
-                    </p>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  {/* Status Saat Ini */}
-                  <div className="flex items-center justify-between rounded-2xl bg-slate-50 px-4 py-3.5">
+              {/* Status Izin Browser */}
+              {(() => {
+                const browserPerm =
+                  typeof window !== 'undefined' && 'Notification' in window
+                    ? window.Notification.permission
+                    : 'unsupported'
+                const permLabel =
+                  browserPerm === 'granted'
+                    ? 'Aktif'
+                    : browserPerm === 'denied'
+                      ? 'Diblokir'
+                      : 'Belum Diizinkan'
+                const permBadge =
+                  browserPerm === 'granted'
+                    ? 'bg-emerald-100 text-emerald-700'
+                    : browserPerm === 'denied'
+                      ? 'bg-rose-100 text-rose-700'
+                      : 'bg-amber-100 text-amber-800'
+
+                return (
+                  <div className="flex items-center justify-between rounded-2xl bg-slate-50 px-4 py-3">
                     <div>
                       <p className="text-[11px] font-medium text-slate-400">
-                        Status Notifikasi
+                        Izin Notifikasi Browser
                       </p>
                       <p className="mt-0.5 text-sm font-bold text-slate-900">
-                        {notifState.optedIn ? 'Aktif' : 'Belum Aktif'}
+                        {permLabel}
                       </p>
                     </div>
                     <span
-                      className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
-                        notifState.optedIn
-                          ? 'bg-emerald-100 text-emerald-700'
-                          : 'bg-slate-200 text-slate-600'
-                      }`}
+                      className={`rounded-full px-3 py-1 text-xs font-semibold ${permBadge}`}
                     >
-                      <span
-                        className={`h-1.5 w-1.5 rounded-full ${
-                          notifState.optedIn
-                            ? 'bg-emerald-500'
-                            : 'bg-slate-400'
-                        }`}
-                      />
-                      {notifState.optedIn ? 'Aktif' : 'Belum Aktif'}
+                      {permLabel}
                     </span>
                   </div>
+                )
+              })()}
 
-                  {!notifState.supported && (
-                    <div className="rounded-2xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-xs text-amber-800">
-                      Browser atau perangkat ini belum mendukung Push
-                      Notification secara langsung.
-                    </div>
-                  )}
-
-                  {notifError && (
-                    <div
-                      role="alert"
-                      className="flex items-start gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-xs text-rose-700"
-                    >
-                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
-                      <span>{notifError}</span>
-                    </div>
-                  )}
-
-                  {/* Tombol Aktifkan / Nonaktifkan */}
-                  <button
-                    id="toggle-notification-button"
-                    type="button"
-                    onClick={handleToggleNotification}
-                    disabled={isNotifLoading || !notifState.supported}
-                    className={`flex w-full items-center justify-center gap-2 rounded-xl py-3 text-sm font-semibold transition active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60 ${
-                      notifState.optedIn
-                        ? 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                        : 'bg-slate-900 text-white hover:bg-slate-800'
-                    }`}
-                  >
-                    {isNotifLoading ? (
-                      <>
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                        <span>Memproses...</span>
-                      </>
-                    ) : notifState.optedIn ? (
-                      <>
-                        <BellOff className="h-4 w-4" />
-                        <span>Nonaktifkan Notifikasi</span>
-                      </>
-                    ) : (
-                      <>
-                        <Bell className="h-4 w-4" />
-                        <span>Aktifkan Notifikasi</span>
-                      </>
-                    )}
-                  </button>
-                </>
+              {notifError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700"
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                  <span>{notifError}</span>
+                </div>
               )}
+
+              {prefsNotice && (
+                <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-700">
+                  {prefsNotice}
+                </div>
+              )}
+
+              {/* Tombol Aktifkan / Nonaktifkan & Tes Notifikasi */}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  id="toggle-notification-button"
+                  type="button"
+                  onClick={handleToggleNotification}
+                  disabled={isNotifLoading}
+                  className={`flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-semibold transition disabled:opacity-60 ${
+                    notifState.optedIn
+                      ? 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      : 'bg-slate-900 text-white hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500'
+                  }`}
+                >
+                  {isNotifLoading ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : notifState.optedIn ? (
+                    <>
+                      <BellOff className="h-3.5 w-3.5" />
+                      <span>Nonaktifkan</span>
+                    </>
+                  ) : (
+                    <>
+                      <Bell className="h-3.5 w-3.5" />
+                      <span>Aktifkan Notifikasi</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  id="test-notification-button"
+                  type="button"
+                  onClick={handleSendTestNotification}
+                  className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white py-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+                >
+                  <Bell className="h-3.5 w-3.5 text-emerald-600" />
+                  <span>Kirim Tes Notifikasi</span>
+                </button>
+              </div>
+
+              {/* Preferensi Kategori Pengingat */}
+              <div className="space-y-2.5 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3.5">
+                <div className="flex items-center justify-between border-b border-slate-200/70 pb-2">
+                  <span className="text-xs font-bold text-slate-900">
+                    Aktifkan Pengingat Aplikasi
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={notifPrefs.enabled}
+                    onChange={(e) =>
+                      setNotifPrefs((p) => ({
+                        ...p,
+                        enabled: e.target.checked,
+                      }))
+                    }
+                    className="h-4 w-4 rounded border-slate-300"
+                  />
+                </div>
+
+                {[
+                  {
+                    key: 'bills',
+                    label: 'Tagihan Rutin (H-3 Jatuh Tempo)',
+                  },
+                  { key: 'agendas', label: 'Agenda Harian' },
+                  { key: 'services', label: 'Jadwal Servis' },
+                  { key: 'habits', label: 'Pengingat Habit Harian' },
+                ].map((item) => (
+                  <label
+                    key={item.key}
+                    className="flex cursor-pointer items-center justify-between text-xs text-slate-700"
+                  >
+                    <span>{item.label}</span>
+                    <input
+                      type="checkbox"
+                      disabled={!notifPrefs.enabled}
+                      checked={Boolean(notifPrefs[item.key])}
+                      onChange={(e) =>
+                        setNotifPrefs((p) => ({
+                          ...p,
+                          [item.key]: e.target.checked,
+                        }))
+                      }
+                      className="h-4 w-4 rounded border-slate-300 disabled:opacity-40"
+                    />
+                  </label>
+                ))}
+
+                <div className="flex items-center justify-between border-t border-slate-200/70 pt-2.5">
+                  <label
+                    htmlFor="reminder-time-input"
+                    className="text-xs font-semibold text-slate-700"
+                  >
+                    Jam Pengingat Harian
+                  </label>
+                  <input
+                    id="reminder-time-input"
+                    type="time"
+                    disabled={!notifPrefs.enabled}
+                    value={notifPrefs.reminder_time}
+                    onChange={(e) =>
+                      setNotifPrefs((p) => ({
+                        ...p,
+                        reminder_time: e.target.value,
+                      }))
+                    }
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-900 disabled:opacity-40"
+                  />
+                </div>
+              </div>
+
+              <button
+                id="save-notification-prefs-button"
+                type="button"
+                onClick={handleSaveNotificationPrefs}
+                disabled={isSavingPrefs}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 py-3 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-60 dark:bg-emerald-600 dark:hover:bg-emerald-500"
+              >
+                {isSavingPrefs ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <span>Simpan Pengaturan</span>
+                )}
+              </button>
 
               {/* Catatan khusus iOS / iPadOS */}
               <div className="flex items-start gap-2.5 rounded-2xl border border-slate-200/80 bg-slate-50 px-3.5 py-3 text-xs leading-relaxed text-slate-600">
