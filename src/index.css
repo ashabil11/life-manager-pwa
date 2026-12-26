@@ -96,3 +96,23 @@ html.dark textarea::placeholder {
 .safe-area-bottom {
   padding-bottom: max(env(safe-area-inset-bottom), 0.5rem);
 }
+
+@keyframes pin-shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  20%,
+  60% {
+    transform: translateX(-8px);
+  }
+  40%,
+  80% {
+    transform: translateX(8px);
+  }
+}
+
+.animate-pin-shake {
+  animation: pin-shake 0.35s ease-in-out;
+}
+

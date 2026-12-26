@@ -10,6 +10,7 @@ import {
   Edit3,
   Eye,
   EyeOff,
+  FileText,
   Loader2,
   Plus,
   Receipt,
@@ -30,6 +31,7 @@ import {
   getTodayDateString,
   parseTransferDescription,
 } from '../lib/format'
+import { generateMonthlyPdfReport } from '../lib/pdfReport'
 import { supabase } from '../lib/supabase'
 import TransactionModal from './TransactionModal'
 
@@ -421,6 +423,88 @@ export default function FinanceTab({
     })
     const suffix = filterMonth || 'semua'
     exportTransactionsToCsv(rows, `transaksi-my-life-manager-${suffix}.csv`)
+  }
+
+  const handleExportPdf = () => {
+    const monthKey = filterMonth || getDefaultMonthValue()
+    const [y, m] = monthKey.split('-').map(Number)
+    const monthLabel =
+      y && m
+        ? new Date(y, m - 1, 1).toLocaleDateString('id-ID', {
+            month: 'long',
+            year: 'numeric',
+          })
+        : monthRange.label
+
+    let totalIncome = 0
+    let totalExpense = 0
+    const catTotals = new Map()
+
+    filteredTransactions.forEach((tx) => {
+      const amt = Number(tx.amount) || 0
+      if (tx.type === 'income') {
+        totalIncome += amt
+      } else if (tx.type === 'expense') {
+        totalExpense += amt
+        const catName = categoryMap.get(tx.category_id)?.name || 'Lainnya'
+        const prev = catTotals.get(catName) || { count: 0, total: 0 }
+        catTotals.set(catName, { count: prev.count + 1, total: prev.total + amt })
+      }
+    })
+
+    const categoryRows = Array.from(catTotals.entries())
+      .map(([name, info]) => ({
+        name,
+        count: info.count,
+        total: info.total,
+        percentage:
+          totalExpense > 0 ? Math.round((info.total / totalExpense) * 100) : 0,
+      }))
+      .sort((a, b) => b.total - a.total)
+
+    const walletsSummary = wallets
+      .filter((w) => !w.is_archived)
+      .map((w) => ({
+        name: w.name,
+        balance: walletBalances.get(w.id) ?? (Number(w.initial_balance) || 0),
+      }))
+
+    const transactionRows = filteredTransactions.map((tx) => {
+      const isTransfer = tx.type === 'transfer'
+      const transferMeta = isTransfer
+        ? parseTransferDescription(tx.description)
+        : null
+      const sourceWallet = walletMap.get(tx.wallet_id)?.name || 'Dompet'
+      const destWallet = transferMeta?.destWalletId
+        ? walletMap.get(transferMeta.destWalletId)?.name || 'Tujuan'
+        : ''
+      return {
+        date: tx.transaction_date || '',
+        category: isTransfer
+          ? 'Transfer'
+          : categoryMap.get(tx.category_id)?.name || '-',
+        wallet: isTransfer ? `${sourceWallet} -> ${destWallet}` : sourceWallet,
+        note: isTransfer ? transferMeta?.note || '' : tx.description || '',
+        typeLabel:
+          tx.type === 'income'
+            ? 'Pemasukan'
+            : isTransfer
+              ? 'Transfer'
+              : 'Pengeluaran',
+        amount: Number(tx.amount) || 0,
+      }
+    })
+
+    generateMonthlyPdfReport({
+      monthKey,
+      monthLabel,
+      totalIncome,
+      totalExpense,
+      netCashflow: totalIncome - totalExpense,
+      walletsSummary,
+      categoryRows,
+      transactionRows,
+    })
   }
 
   const openAddWalletModal = () => {
@@ -937,7 +1021,7 @@ export default function FinanceTab({
               {filteredTransactions.length} catatan ditampilkan
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               id="export-csv-button"
               type="button"
@@ -947,6 +1031,15 @@ export default function FinanceTab({
             >
               <Download className="h-3.5 w-3.5" />
               <span>Export CSV</span>
+            </button>
+            <button
+              id="export-pdf-button"
+              type="button"
+              onClick={handleExportPdf}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+            >
+              <FileText className="h-3.5 w-3.5 text-rose-500" />
+              <span>Export PDF</span>
             </button>
             <button
               id="add-transaction-button"

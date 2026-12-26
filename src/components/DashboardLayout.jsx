@@ -11,6 +11,7 @@ import {
   Moon,
   PieChart,
   Plus,
+  ShieldCheck,
   Sun,
   Target,
   Wallet,
@@ -23,12 +24,20 @@ import {
   getNotificationStatus,
   isOneSignalConfigured,
 } from '../lib/onesignal'
+import {
+  clearPinConfig,
+  getPinConfig,
+  markLastActive,
+  shouldAutoLockAfterInactivity,
+} from '../lib/security'
 import { supabase } from '../lib/supabase'
 import AgendaTab from './AgendaTab'
 import AnalysisTab from './AnalysisTab'
 import FinanceTab from './FinanceTab'
 import HomeTab from './HomeTab'
+import PinLockScreen from './PinLockScreen'
 import PlanningTab from './PlanningTab'
+import SecurityDataModal from './SecurityDataModal'
 import ServiceTab from './ServiceTab'
 import TransactionModal from './TransactionModal'
 
@@ -48,6 +57,47 @@ export default function DashboardLayout({ session }) {
   const [isQuickAddOpen, setIsQuickAddOpen] = useState(false)
   const [financeRefreshKey, setFinanceRefreshKey] = useState(0)
   const [budgetAlertMessage, setBudgetAlertMessage] = useState('')
+
+  // Kunci PIN Aplikasi & Pengaturan Keamanan/Data
+  const [pinConfig, setPinConfig] = useState(() => getPinConfig())
+  const [isLocked, setIsLocked] = useState(() => getPinConfig().enabled)
+  const [isSecurityModalOpen, setIsSecurityModalOpen] = useState(false)
+
+  useEffect(() => {
+    if (!pinConfig.enabled || pinConfig.autoLockMode !== '5min') {
+      return undefined
+    }
+
+    markLastActive()
+    const handleActivity = () => {
+      if (!isLocked) markLastActive()
+    }
+    const handleVisibility = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        shouldAutoLockAfterInactivity(pinConfig.autoLockMode)
+      ) {
+        setIsLocked(true)
+      }
+    }
+
+    window.addEventListener('pointerdown', handleActivity)
+    window.addEventListener('keydown', handleActivity)
+    document.addEventListener('visibilitychange', handleVisibility)
+
+    const interval = setInterval(() => {
+      if (!isLocked && shouldAutoLockAfterInactivity(pinConfig.autoLockMode)) {
+        setIsLocked(true)
+      }
+    }, 30000)
+
+    return () => {
+      window.removeEventListener('pointerdown', handleActivity)
+      window.removeEventListener('keydown', handleActivity)
+      document.removeEventListener('visibilitychange', handleVisibility)
+      clearInterval(interval)
+    }
+  }, [pinConfig.enabled, pinConfig.autoLockMode, isLocked])
 
   // Privasi saldo (sinkron antara Keuangan & Rencana)
   const [hideBalances, setHideBalances] = useState(() => {
@@ -257,6 +307,18 @@ export default function DashboardLayout({ session }) {
           </button>
 
           <button
+            id="sidebar-security-button"
+            type="button"
+            onClick={() => setIsSecurityModalOpen(true)}
+            className="flex w-full items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 transition-colors duration-200 hover:bg-slate-50 dark:border-slate-700/60 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:bg-slate-800"
+          >
+            <span className="flex items-center gap-2.5">
+              <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+              <span>Keamanan &amp; Data</span>
+            </span>
+          </button>
+
+          <button
             id="sidebar-notification-button"
             type="button"
             onClick={handleOpenNotifModal}
@@ -330,6 +392,17 @@ export default function DashboardLayout({ session }) {
                 ) : (
                   <Moon className="h-4 w-4" />
                 )}
+              </button>
+
+              <button
+                id="mobile-security-button"
+                type="button"
+                onClick={() => setIsSecurityModalOpen(true)}
+                aria-label="Pengaturan Keamanan & Data"
+                title="Keamanan & Data"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 active:scale-[0.98]"
+              >
+                <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
               </button>
 
               <button
@@ -472,6 +545,36 @@ export default function DashboardLayout({ session }) {
           onSaved={() => setFinanceRefreshKey((k) => k + 1)}
           onBudgetAlert={handleBudgetAlert}
         />
+
+        {/* Modal Pengaturan Keamanan & Data (PIN + Backup JSON) */}
+        <SecurityDataModal
+          isOpen={isSecurityModalOpen}
+          onClose={() => setIsSecurityModalOpen(false)}
+          userId={userId}
+          pinConfig={pinConfig}
+          onPinConfigChange={(next) => {
+            setPinConfig(next)
+            if (!next.enabled) setIsLocked(false)
+          }}
+        />
+
+        {/* Layar Kunci PIN Full-Screen */}
+        {isLocked && pinConfig.enabled && (
+          <PinLockScreen
+            expectedHash={pinConfig.hash}
+            pinLength={pinConfig.length}
+            onUnlock={() => {
+              markLastActive()
+              setIsLocked(false)
+            }}
+            onForgotPinLogout={async () => {
+              clearPinConfig()
+              setPinConfig(getPinConfig())
+              setIsLocked(false)
+              await handleLogout()
+            }}
+          />
+        )}
 
         {/* Bottom Navigation Bar (khusus Mobile < md) */}
         <nav

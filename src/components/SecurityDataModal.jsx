@@ -1,0 +1,346 @@
+import { useState } from 'react'
+import {
+  AlertCircle,
+  CheckCircle2,
+  Database,
+  Download,
+  Loader2,
+  Lock,
+  ShieldCheck,
+  X,
+} from 'lucide-react'
+import { downloadFullJsonBackup } from '../lib/backup'
+import { clearPinConfig, hashPin, savePinConfig } from '../lib/security'
+import { supabase } from '../lib/supabase'
+
+export default function SecurityDataModal({
+  isOpen,
+  onClose,
+  userId,
+  pinConfig,
+  onPinConfigChange,
+}) {
+  const [pinLength, setPinLength] = useState(pinConfig?.length || 4)
+  const [autoLockMode, setAutoLockMode] = useState(
+    pinConfig?.autoLockMode || 'immediate',
+  )
+  const [newPin, setNewPin] = useState('')
+  const [confirmPin, setConfirmPin] = useState('')
+  const [pinError, setPinError] = useState('')
+  const [pinSuccess, setPinSuccess] = useState('')
+  const [isSavingPin, setIsSavingPin] = useState(false)
+
+  // Backup state
+  const [isBackingUp, setIsBackingUp] = useState(false)
+  const [backupResult, setBackupResult] = useState(null)
+  const [backupError, setBackupError] = useState('')
+
+  if (!isOpen) return null
+
+  const handleSavePin = async (e) => {
+    e.preventDefault()
+    setPinError('')
+    setPinSuccess('')
+
+    const cleanPin = newPin.trim()
+    const cleanConfirm = confirmPin.trim()
+
+    if (!/^\d+$/.test(cleanPin)) {
+      setPinError('PIN hanya boleh berisi angka (0-9).')
+      return
+    }
+    if (cleanPin.length !== pinLength) {
+      setPinError(`PIN harus tepat ${pinLength} digit angka.`)
+      return
+    }
+    if (cleanPin !== cleanConfirm) {
+      setPinError('Konfirmasi PIN tidak cocok.')
+      return
+    }
+
+    setIsSavingPin(true)
+    try {
+      const hash = await hashPin(cleanPin)
+      const nextConfig = {
+        enabled: true,
+        hash,
+        length: pinLength,
+        autoLockMode,
+      }
+      savePinConfig(nextConfig)
+      onPinConfigChange(nextConfig)
+      setNewPin('')
+      setConfirmPin('')
+      setPinSuccess(
+        pinConfig.enabled
+          ? 'PIN berhasil diperbarui!'
+          : 'Kunci PIN Aplikasi berhasil diaktifkan!',
+      )
+    } catch (err) {
+      setPinError(err?.message || 'Gagal menyimpan PIN.')
+    } finally {
+      setIsSavingPin(false)
+    }
+  }
+
+  const handleAutoLockModeChange = (mode) => {
+    setAutoLockMode(mode)
+    if (pinConfig.enabled) {
+      const nextConfig = { ...pinConfig, autoLockMode: mode }
+      savePinConfig(nextConfig)
+      onPinConfigChange(nextConfig)
+      setPinSuccess('Pengaturan jeda kunci otomatis disimpan.')
+    }
+  }
+
+  const handleDisablePin = () => {
+    clearPinConfig()
+    const nextConfig = {
+      enabled: false,
+      hash: '',
+      length: 4,
+      autoLockMode: 'immediate',
+    }
+    onPinConfigChange(nextConfig)
+    setNewPin('')
+    setConfirmPin('')
+    setPinError('')
+    setPinSuccess('Kunci PIN Aplikasi telah dinonaktifkan.')
+  }
+
+  const handleDownloadBackup = async () => {
+    if (isBackingUp) return
+    setIsBackingUp(true)
+    setBackupError('')
+    setBackupResult(null)
+    try {
+      const result = await downloadFullJsonBackup(supabase, userId)
+      setBackupResult(result)
+    } catch (err) {
+      setBackupError(err?.message || 'Gagal mengunduh backup data.')
+    } finally {
+      setIsBackingUp(false)
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 backdrop-blur-xs sm:items-center sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="security-modal-title"
+    >
+      <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+            <h2
+              id="security-modal-title"
+              className="text-base font-bold text-slate-900"
+            >
+              Pengaturan Keamanan &amp; Data
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Tutup pengaturan keamanan"
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="mt-4 space-y-5">
+          {/* Bagian 1: Kunci PIN Aplikasi */}
+          <section className="space-y-3 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Lock className="h-4 w-4 text-slate-600" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  Kunci PIN Aplikasi
+                </h3>
+              </div>
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                  pinConfig.enabled
+                    ? 'bg-emerald-100 text-emerald-700'
+                    : 'bg-slate-200 text-slate-600'
+                }`}
+              >
+                {pinConfig.enabled ? `Aktif (${pinConfig.length} Digit)` : 'Nonaktif'}
+              </span>
+            </div>
+
+            {pinError && (
+              <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{pinError}</span>
+              </div>
+            )}
+
+            {pinSuccess && (
+              <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">
+                <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>{pinSuccess}</span>
+              </div>
+            )}
+
+            {/* Pilihan Jeda Kunci Otomatis */}
+            <div>
+              <label className="mb-1 block text-[11px] font-semibold text-slate-500">
+                Jeda Kunci Otomatis
+              </label>
+              <select
+                value={autoLockMode}
+                onChange={(e) => handleAutoLockModeChange(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:border-slate-900 focus:outline-none"
+              >
+                <option value="immediate">Langsung saat buka aplikasi</option>
+                <option value="5min">Setelah 5 menit tidak aktif</option>
+              </select>
+            </div>
+
+            <form onSubmit={handleSavePin} className="space-y-2.5 pt-1">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPinLength(4)
+                    setNewPin('')
+                    setConfirmPin('')
+                  }}
+                  className={`rounded-lg border py-1.5 text-xs font-semibold transition ${
+                    pinLength === 4
+                      ? 'border-slate-900 bg-slate-900 text-white dark:border-emerald-500 dark:bg-emerald-600'
+                      : 'border-slate-200 bg-white text-slate-600'
+                  }`}
+                >
+                  4 Digit
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPinLength(6)
+                    setNewPin('')
+                    setConfirmPin('')
+                  }}
+                  className={`rounded-lg border py-1.5 text-xs font-semibold transition ${
+                    pinLength === 6
+                      ? 'border-slate-900 bg-slate-900 text-white dark:border-emerald-500 dark:bg-emerald-600'
+                      : 'border-slate-200 bg-white text-slate-600'
+                  }`}
+                >
+                  6 Digit
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={pinLength}
+                  value={newPin}
+                  onChange={(e) =>
+                    setNewPin(e.target.value.replace(/\D/g, ''))
+                  }
+                  placeholder={`PIN baru (${pinLength} angka)`}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
+                />
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={pinLength}
+                  value={confirmPin}
+                  onChange={(e) =>
+                    setConfirmPin(e.target.value.replace(/\D/g, ''))
+                  }
+                  placeholder="Ulangi PIN"
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
+                />
+              </div>
+
+              <div className="flex gap-2">
+                <button
+                  type="submit"
+                  disabled={isSavingPin || !newPin}
+                  className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-slate-900 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60 dark:bg-emerald-600 dark:hover:bg-emerald-500"
+                >
+                  {isSavingPin ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <span>
+                      {pinConfig.enabled ? 'Ubah PIN' : 'Aktifkan PIN'}
+                    </span>
+                  )}
+                </button>
+                {pinConfig.enabled && (
+                  <button
+                    type="button"
+                    onClick={handleDisablePin}
+                    className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                  >
+                    Nonaktifkan
+                  </button>
+                )}
+              </div>
+            </form>
+          </section>
+
+          {/* Bagian 2: Backup Data Penuh (JSON) */}
+          <section className="space-y-3 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4">
+            <div className="flex items-center gap-2">
+              <Database className="h-4 w-4 text-slate-600" />
+              <h3 className="text-sm font-bold text-slate-900">
+                Backup Data Penuh
+              </h3>
+            </div>
+            <p className="text-xs leading-relaxed text-slate-500">
+              Unduh seluruh data Anda (dompet, transaksi, anggaran, tabungan,
+              utang/piutang, tagihan rutin, kategori kustom, agenda, dan servis)
+              ke dalam 1 file JSON.
+            </p>
+
+            {backupError && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                {backupError}
+              </div>
+            )}
+
+            {backupResult && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-xs text-emerald-800">
+                <p className="font-semibold">
+                  Backup berhasil! Total {backupResult.totalRecords} data
+                  diunduh.
+                </p>
+                <p className="mt-0.5 font-mono text-[10px] opacity-80">
+                  {backupResult.filename}
+                </p>
+              </div>
+            )}
+
+            <button
+              id="download-json-backup-button"
+              type="button"
+              onClick={handleDownloadBackup}
+              disabled={isBackingUp}
+              className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white py-2.5 text-xs font-semibold text-slate-800 transition hover:bg-slate-50 disabled:opacity-60"
+            >
+              {isBackingUp ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>Menyiapkan file backup...</span>
+                </>
+              ) : (
+                <>
+                  <Download className="h-4 w-4" />
+                  <span>Download Backup (.json)</span>
+                </>
+              )}
+            </button>
+          </section>
+        </div>
+      </div>
+    </div>
+  )
+}

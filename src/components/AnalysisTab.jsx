@@ -6,6 +6,7 @@ import {
   CalendarCheck,
   ChevronLeft,
   ChevronRight,
+  FileText,
   Lightbulb,
   Loader2,
   PieChart as PieChartIcon,
@@ -29,7 +30,9 @@ import {
   formatRupiah,
   formatShortDate,
   getDaysRemaining,
+  parseTransferDescription,
 } from '../lib/format'
+import { generateMonthlyPdfReport } from '../lib/pdfReport'
 import { supabase } from '../lib/supabase'
 
 const CHART_COLORS = [
@@ -445,9 +448,77 @@ export default function AnalysisTab({ userId, refreshKey = 0 }) {
     }
   }
 
+  const handleExportAnalysisPdf = async () => {
+    const monthKey = monthMeta.startDate.slice(0, 7)
+    const [txDetailRes, walletsRes] = await Promise.all([
+      supabase
+        .from('transactions')
+        .select('id, type, amount, category_id, wallet_id, transaction_date, description')
+        .gte('transaction_date', monthMeta.startDate)
+        .lte('transaction_date', monthMeta.endDate)
+        .order('transaction_date', { ascending: false }),
+      supabase.from('wallets').select('id, name, initial_balance, is_archived'),
+    ])
+
+    const catMap = new Map()
+    categories.forEach((c) => catMap.set(c.id, c.name))
+    const wMap = new Map()
+    ;(walletsRes.data ?? []).forEach((w) => wMap.set(w.id, w.name))
+
+    const catCounts = new Map()
+    ;(txDetailRes.data ?? []).forEach((tx) => {
+      if (tx.type === 'expense') {
+        const name = catMap.get(tx.category_id) || 'Lainnya'
+        catCounts.set(name, (catCounts.get(name) || 0) + 1)
+      }
+    })
+
+    const categoryRows = financeAnalytics.categoryBreakdown.map((c) => ({
+      name: c.name,
+      count: catCounts.get(c.name) || 0,
+      total: c.value,
+      percentage: c.percentage,
+    }))
+
+    const transactionRows = (txDetailRes.data ?? []).map((tx) => {
+      const isTransfer = tx.type === 'transfer'
+      const transferMeta = isTransfer
+        ? parseTransferDescription(tx.description)
+        : null
+      const sourceWallet = wMap.get(tx.wallet_id) || 'Dompet'
+      const destWallet = transferMeta?.destWalletId
+        ? wMap.get(transferMeta.destWalletId) || 'Tujuan'
+        : ''
+      return {
+        date: tx.transaction_date || '',
+        category: isTransfer ? 'Transfer' : catMap.get(tx.category_id) || '-',
+        wallet: isTransfer ? `${sourceWallet} -> ${destWallet}` : sourceWallet,
+        note: isTransfer ? transferMeta?.note || '' : tx.description || '',
+        typeLabel:
+          tx.type === 'income'
+            ? 'Pemasukan'
+            : isTransfer
+              ? 'Transfer'
+              : 'Pengeluaran',
+        amount: Number(tx.amount) || 0,
+      }
+    })
+
+    generateMonthlyPdfReport({
+      monthKey,
+      monthLabel: monthMeta.label,
+      totalIncome: financeAnalytics.totalIncome,
+      totalExpense: financeAnalytics.totalExpense,
+      netCashflow: financeAnalytics.netCashflow,
+      walletsSummary: [],
+      categoryRows,
+      transactionRows,
+    })
+  }
+
   return (
     <div className="space-y-4">
-      {/* Pemilih Bulan (Month Selector) + Tombol Analisis AI */}
+      {/* Pemilih Bulan (Month Selector) + Tombol Analisis AI & Export PDF */}
       <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
         <section
           aria-label="Pemilih Bulan"
@@ -483,25 +554,38 @@ export default function AnalysisTab({ userId, refreshKey = 0 }) {
           </button>
         </section>
 
-        <button
-          id="generate-ai-insight-button"
-          type="button"
-          onClick={handleGenerateAiInsight}
-          disabled={isLoading || isLoadingAi}
-          className="inline-flex items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-4 py-3 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-500 active:scale-[0.99] disabled:opacity-60"
-        >
-          {isLoadingAi ? (
-            <>
-              <Loader2 className="h-4 w-4 animate-spin" />
-              <span>Menganalisis...</span>
-            </>
-          ) : (
-            <>
-              <Sparkles className="h-4 w-4" />
-              <span>Analisis AI</span>
-            </>
-          )}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            id="analysis-export-pdf-button"
+            type="button"
+            onClick={handleExportAnalysisPdf}
+            disabled={isLoading}
+            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs font-semibold text-slate-700 shadow-2xs transition hover:bg-slate-50 disabled:opacity-60 sm:flex-none"
+          >
+            <FileText className="h-4 w-4 text-rose-500" />
+            <span>Export PDF</span>
+          </button>
+
+          <button
+            id="generate-ai-insight-button"
+            type="button"
+            onClick={handleGenerateAiInsight}
+            disabled={isLoading || isLoadingAi}
+            className="inline-flex flex-1 items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-4 py-3 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-500 active:scale-[0.99] disabled:opacity-60 sm:flex-none"
+          >
+            {isLoadingAi ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>Menganalisis...</span>
+              </>
+            ) : (
+              <>
+                <Sparkles className="h-4 w-4" />
+                <span>Analisis AI</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
 
       {aiError && (
