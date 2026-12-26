@@ -1,6 +1,6 @@
 const ONESIGNAL_APP_ID = import.meta.env.VITE_ONESIGNAL_APP_ID?.trim() || ''
 
-const DEFAULT_TIMEOUT_MS = 8000
+const DEFAULT_TIMEOUT_MS = 15000
 const CDN_LOAD_TIMEOUT_MS = 5000
 const DEFAULT_TIMEOUT_MESSAGE =
   'Koneksi ke OneSignal timeout. Pastikan AdBlocker mati dan Service Worker aktif.'
@@ -86,8 +86,8 @@ export async function initOneSignal() {
       await withTimeout(
         OneSignal.init({
           appId: ONESIGNAL_APP_ID,
-          serviceWorkerPath: 'onesignal/OneSignalSDKWorker.js',
-          serviceWorkerParam: { scope: '/onesignal/' },
+          serviceWorkerPath: 'sw.js',
+          serviceWorkerParam: { scope: '/' },
           allowLocalhostAsSecureOrigin: true,
         }),
         DEFAULT_TIMEOUT_MS,
@@ -136,7 +136,7 @@ export async function getNotificationStatus() {
     DEFAULT_TIMEOUT_MS,
     DEFAULT_TIMEOUT_MESSAGE,
   )
-  const optedIn = Boolean(OneSignal?.User?.PushSubscription?.optedIn)
+  const optedIn = OneSignal?.User?.PushSubscription?.optedIn === true
   const permission =
     typeof window !== 'undefined' && 'Notification' in window
       ? window.Notification.permission

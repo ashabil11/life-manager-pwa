@@ -13,6 +13,11 @@ export default defineConfig({
       devOptions: {
         enabled: true,
       },
+      workbox: {
+        importScripts: [
+          'https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.sw.js',
+        ],
+      },
       includeAssets: [
         'favicon.svg',
         'apple-touch-icon.png',
