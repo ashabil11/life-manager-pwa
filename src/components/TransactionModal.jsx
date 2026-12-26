@@ -1,7 +1,17 @@
 import { useEffect, useMemo, useState } from 'react'
-import { AlertCircle, ArrowLeftRight, Loader2, X } from 'lucide-react'
 import {
+  AlertCircle,
+  ArrowLeftRight,
+  Camera,
+  Loader2,
+  Trash2,
+  X,
+} from 'lucide-react'
+import {
+  compressReceiptImage,
   encodeTransferDescription,
+  formatRupiah,
+  getCurrentMonthRange,
   getTodayDateString,
 } from '../lib/format'
 import { supabase } from '../lib/supabase'
@@ -13,6 +23,7 @@ export default function TransactionModal({
   wallets: externalWallets,
   categories: externalCategories,
   onSaved,
+  onBudgetAlert,
 }) {
   const [wallets, setWallets] = useState(externalWallets || [])
   const [categories, setCategories] = useState(externalCategories || [])
@@ -25,6 +36,8 @@ export default function TransactionModal({
   const [txCategoryId, setTxCategoryId] = useState('')
   const [txDate, setTxDate] = useState(getTodayDateString())
   const [txDescription, setTxDescription] = useState('')
+  const [receiptFile, setReceiptFile] = useState(null)
+  const [receiptPreview, setReceiptPreview] = useState('')
   const [isSaving, setIsSaving] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
 
@@ -35,6 +48,8 @@ export default function TransactionModal({
     setTxAmount('')
     setTxDate(getTodayDateString())
     setTxDescription('')
+    setReceiptFile(null)
+    setReceiptPreview('')
 
     const initializeChoices = (wList, cList) => {
       setWallets(wList)
@@ -85,6 +100,14 @@ export default function TransactionModal({
     }
   }, [isOpen, userId, externalWallets, externalCategories])
 
+  useEffect(() => {
+    return () => {
+      if (receiptPreview) {
+        URL.revokeObjectURL(receiptPreview)
+      }
+    }
+  }, [receiptPreview])
+
   const filteredCategories = useMemo(
     () => categories.filter((c) => c.type === txType),
     [categories, txType],
@@ -101,6 +124,80 @@ export default function TransactionModal({
         const other = wallets.find((w) => w.id !== txWalletId)
         setTxDestWalletId(other?.id ?? '')
       }
+    }
+  }
+
+  const handleFileChange = (e) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    if (receiptPreview) URL.revokeObjectURL(receiptPreview)
+    setReceiptFile(file)
+    setReceiptPreview(URL.createObjectURL(file))
+  }
+
+  const clearReceipt = () => {
+    if (receiptPreview) URL.revokeObjectURL(receiptPreview)
+    setReceiptFile(null)
+    setReceiptPreview('')
+  }
+
+  const checkBudgetThreshold = async (categoryId) => {
+    try {
+      const categoryObj = categories.find((c) => c.id === categoryId)
+      if (!categoryObj?.name) return
+
+      const { data: budgetRow, error: budgetErr } = await supabase
+        .from('budgets')
+        .select('monthly_limit')
+        .eq('category', categoryObj.name)
+        .maybeSingle()
+
+      if (budgetErr || !budgetRow) return
+      const limit = Number(budgetRow.monthly_limit) || 0
+      if (limit <= 0) return
+
+      const { start, end } = getCurrentMonthRange()
+      const { data: monthTxs, error: txErr } = await supabase
+        .from('transactions')
+        .select('amount')
+        .eq('type', 'expense')
+        .eq('category_id', categoryId)
+        .gte('transaction_date', start)
+        .lte('transaction_date', end)
+
+      if (txErr) return
+
+      const spent = (monthTxs ?? []).reduce(
+        (sum, t) => sum + (Number(t.amount) || 0),
+        0,
+      )
+      const pct = Math.round((spent / limit) * 100)
+
+      if (pct >= 80) {
+        const warningText =
+          pct >= 100
+            ? `Peringatan Anggaran: Pengeluaran "${categoryObj.name}" telah mencapai ${pct}% (${formatRupiah(spent)} / ${formatRupiah(limit)}).`
+            : `Peringatan Anggaran: Pengeluaran "${categoryObj.name}" sudah mencapai ${pct}% dari batas bulanan (${formatRupiah(spent)} / ${formatRupiah(limit)}).`
+
+        onBudgetAlert?.(warningText)
+
+        if (
+          typeof window !== 'undefined' &&
+          'Notification' in window &&
+          window.Notification.permission === 'granted'
+        ) {
+          try {
+            new window.Notification('Peringatan Anggaran — My Life Manager', {
+              body: warningText,
+              icon: '/pwa-192x192.png',
+            })
+          } catch {
+            // Abaikan jika browser memblokir Notification constructor (misal di beberapa mobile browser)
+          }
+        }
+      }
+    } catch {
+      // Jangan gagalkan simpan transaksi bila pengecekan budget gagal
     }
   }
 
@@ -137,6 +234,28 @@ export default function TransactionModal({
 
     setIsSaving(true)
     try {
+      let receiptUrl = null
+
+      if (receiptFile) {
+        const compressedBlob = await compressReceiptImage(receiptFile, 1200, 0.7)
+        const filePath = `${userId}/${Date.now()}.jpg`
+        const { error: uploadErr } = await supabase.storage
+          .from('receipts')
+          .upload(filePath, compressedBlob, {
+            contentType: 'image/jpeg',
+            upsert: false,
+          })
+
+        if (uploadErr) {
+          throw new Error(`Gagal mengunggah struk: ${uploadErr.message}`)
+        }
+
+        const { data: publicUrlData } = supabase.storage
+          .from('receipts')
+          .getPublicUrl(filePath)
+        receiptUrl = publicUrlData?.publicUrl || null
+      }
+
       const payload =
         txType === 'transfer'
           ? {
@@ -150,6 +269,7 @@ export default function TransactionModal({
                 txDestWalletId,
                 txDescription,
               ),
+              receipt_url: receiptUrl,
             }
           : {
               user_id: userId,
@@ -159,10 +279,15 @@ export default function TransactionModal({
               amount: numericAmount,
               transaction_date: txDate || getTodayDateString(),
               description: txDescription.trim() || null,
+              receipt_url: receiptUrl,
             }
 
       const { error } = await supabase.from('transactions').insert(payload)
       if (error) throw error
+
+      if (txType === 'expense' && txCategoryId) {
+        await checkBudgetThreshold(txCategoryId)
+      }
 
       onSaved?.()
       onClose()
@@ -175,7 +300,8 @@ export default function TransactionModal({
 
   if (!isOpen) return null
 
-  const needsSetup = wallets.length === 0 || (txType !== 'transfer' && categories.length === 0)
+  const needsSetup =
+    wallets.length === 0 || (txType !== 'transfer' && categories.length === 0)
 
   return (
     <div
@@ -388,6 +514,42 @@ export default function TransactionModal({
               />
             </div>
 
+            {/* Lampiran Foto Struk */}
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600">
+                Foto Struk (Opsional)
+              </label>
+              {receiptPreview ? (
+                <div className="relative overflow-hidden rounded-xl border border-slate-200 bg-slate-50 p-2">
+                  <img
+                    src={receiptPreview}
+                    alt="Preview struk"
+                    className="max-h-40 w-full rounded-lg object-contain"
+                  />
+                  <button
+                    type="button"
+                    onClick={clearReceipt}
+                    aria-label="Hapus foto struk"
+                    className="absolute top-3 right-3 inline-flex items-center gap-1 rounded-lg bg-rose-600 px-2 py-1 text-[11px] font-semibold text-white shadow-xs hover:bg-rose-700"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    <span>Hapus</span>
+                  </button>
+                </div>
+              ) : (
+                <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3.5 py-3 text-xs font-medium text-slate-600 transition hover:border-slate-400 hover:bg-slate-100">
+                  <Camera className="h-4 w-4 text-slate-400" />
+                  <span>Pilih atau Ambil Foto Struk</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleFileChange}
+                    className="hidden"
+                  />
+                </label>
+              )}
+            </div>
+
             <button
               type="submit"
               disabled={isSaving || needsSetup}
@@ -396,7 +558,9 @@ export default function TransactionModal({
               {isSaving ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>Menyimpan...</span>
+                  <span>
+                    {receiptFile ? 'Mengunggah & Menyimpan...' : 'Menyimpan...'}
+                  </span>
                 </>
               ) : (
                 <span>

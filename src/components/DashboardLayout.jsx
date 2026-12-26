@@ -11,6 +11,7 @@ import {
   PieChart,
   Plus,
   Sun,
+  Target,
   Wallet,
   Wrench,
   X,
@@ -25,11 +26,13 @@ import { supabase } from '../lib/supabase'
 import AgendaTab from './AgendaTab'
 import AnalysisTab from './AnalysisTab'
 import FinanceTab from './FinanceTab'
+import PlanningTab from './PlanningTab'
 import ServiceTab from './ServiceTab'
 import TransactionModal from './TransactionModal'
 
 const NAV_TABS = [
   { id: 'keuangan', label: 'Keuangan', icon: Wallet },
+  { id: 'rencana', label: 'Rencana', icon: Target },
   { id: 'agenda', label: 'Agenda', icon: CalendarCheck },
   { id: 'servis', label: 'Servis', icon: Wrench },
   { id: 'analisis', label: 'Analisis', icon: PieChart },
@@ -41,6 +44,32 @@ export default function DashboardLayout({ session }) {
   const [logoutError, setLogoutError] = useState('')
   const [isQuickAddOpen, setIsQuickAddOpen] = useState(false)
   const [financeRefreshKey, setFinanceRefreshKey] = useState(0)
+  const [budgetAlertMessage, setBudgetAlertMessage] = useState('')
+
+  // Privasi saldo (sinkron antara Keuangan & Rencana)
+  const [hideBalances, setHideBalances] = useState(() => {
+    try {
+      return localStorage.getItem('lm_hide_balance') === 'true'
+    } catch {
+      return false
+    }
+  })
+
+  const toggleHideBalances = () => {
+    setHideBalances((prev) => {
+      const next = !prev
+      try {
+        localStorage.setItem('lm_hide_balance', String(next))
+      } catch {
+        // ignore storage errors
+      }
+      return next
+    })
+  }
+
+  const handleBudgetAlert = (msg) => {
+    setBudgetAlertMessage(msg)
+  }
 
   // Dark Mode (persisted in localStorage)
   const [isDarkMode, setIsDarkMode] = useState(() => {
@@ -364,8 +393,42 @@ export default function DashboardLayout({ session }) {
             </div>
           )}
 
+          {budgetAlertMessage && (
+            <div
+              role="alert"
+              className="mb-4 flex items-start justify-between gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-medium text-amber-900"
+            >
+              <div className="flex items-start gap-2">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <span>{budgetAlertMessage}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBudgetAlertMessage('')}
+                aria-label="Tutup peringatan anggaran"
+                className="rounded-lg p-1 text-amber-700 hover:bg-amber-100"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
           {activeTab === 'keuangan' && (
-            <FinanceTab userId={userId} refreshKey={financeRefreshKey} />
+            <FinanceTab
+              userId={userId}
+              refreshKey={financeRefreshKey}
+              hideBalances={hideBalances}
+              onToggleHideBalances={toggleHideBalances}
+              onBudgetAlert={handleBudgetAlert}
+            />
+          )}
+          {activeTab === 'rencana' && (
+            <PlanningTab
+              userId={userId}
+              refreshKey={financeRefreshKey}
+              hideBalances={hideBalances}
+              onFinanceChanged={() => setFinanceRefreshKey((k) => k + 1)}
+            />
           )}
           {activeTab === 'agenda' && <AgendaTab userId={userId} />}
           {activeTab === 'servis' && <ServiceTab userId={userId} />}
@@ -392,6 +455,7 @@ export default function DashboardLayout({ session }) {
           onClose={() => setIsQuickAddOpen(false)}
           userId={userId}
           onSaved={() => setFinanceRefreshKey((k) => k + 1)}
+          onBudgetAlert={handleBudgetAlert}
         />
 
         {/* Bottom Navigation Bar (khusus Mobile < md) */}
@@ -400,7 +464,7 @@ export default function DashboardLayout({ session }) {
           className="fixed bottom-0 inset-x-0 z-30 md:hidden"
         >
           <div className="w-full border-t border-slate-200/80 bg-white/95 backdrop-blur-md safe-area-bottom">
-            <ul className="grid grid-cols-4 px-2 pt-2">
+            <ul className="grid grid-cols-5 px-1 pt-2">
               {NAV_TABS.map((tab) => {
                 const Icon = tab.icon
                 const isActive = activeTab === tab.id

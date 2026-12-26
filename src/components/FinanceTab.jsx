@@ -10,12 +10,14 @@ import {
   EyeOff,
   Loader2,
   Plus,
+  Receipt,
   Search,
   Sparkles,
   Trash2,
   Wallet,
   X,
   Zap,
+  ZoomIn,
 } from 'lucide-react'
 import {
   exportTransactionsToCsv,
@@ -49,7 +51,13 @@ function getDefaultMonthValue() {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
 }
 
-export default function FinanceTab({ userId, refreshKey = 0 }) {
+export default function FinanceTab({
+  userId,
+  refreshKey = 0,
+  hideBalances: externalHideBalances,
+  onToggleHideBalances,
+  onBudgetAlert,
+}) {
   const [wallets, setWallets] = useState([])
   const [categories, setCategories] = useState([])
   const [transactions, setTransactions] = useState([])
@@ -58,14 +66,23 @@ export default function FinanceTab({ userId, refreshKey = 0 }) {
   const [toastMessage, setToastMessage] = useState('')
   const [isSeeding, setIsSeeding] = useState(false)
 
+  // Preview foto struk
+  const [previewReceiptUrl, setPreviewReceiptUrl] = useState('')
+  const [isReceiptZoomed, setIsReceiptZoomed] = useState(false)
+
   // Privasi saldo
-  const [hideBalances, setHideBalances] = useState(() => {
+  const [localHideBalances, setLocalHideBalances] = useState(() => {
     try {
       return localStorage.getItem('lm_hide_balance') === 'true'
     } catch {
       return false
     }
   })
+
+  const hideBalances =
+    typeof externalHideBalances === 'boolean'
+      ? externalHideBalances
+      : localHideBalances
 
   // Filter & Pencarian
   const [searchQuery, setSearchQuery] = useState('')
@@ -103,7 +120,11 @@ export default function FinanceTab({ userId, refreshKey = 0 }) {
   const monthRange = useMemo(() => getCurrentMonthRange(), [])
 
   const toggleHideBalances = () => {
-    setHideBalances((prev) => {
+    if (onToggleHideBalances) {
+      onToggleHideBalances()
+      return
+    }
+    setLocalHideBalances((prev) => {
       const next = !prev
       try {
         localStorage.setItem('lm_hide_balance', String(next))
@@ -891,7 +912,21 @@ export default function FinanceTab({ userId, refreshKey = 0 }) {
                     </div>
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-2">
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {tx.receipt_url && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsReceiptZoomed(false)
+                          setPreviewReceiptUrl(tx.receipt_url)
+                        }}
+                        aria-label="Lihat foto struk"
+                        title="Lihat foto struk"
+                        className="rounded-lg p-1.5 text-sky-600 transition hover:bg-sky-50"
+                      >
+                        <Receipt className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                     <span
                       className={`text-sm font-bold ${
                         isIncome
@@ -925,7 +960,60 @@ export default function FinanceTab({ userId, refreshKey = 0 }) {
         )}
       </section>
 
-      {/* Modal Tambah Transaksi (termasuk Transfer) */}
+      {/* Modal Preview Foto Struk */}
+      {previewReceiptUrl && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Preview Foto Struk"
+          onClick={() => setPreviewReceiptUrl('')}
+        >
+          <div
+            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-3xl bg-white p-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between border-b border-slate-100 pb-2.5">
+              <div className="flex items-center gap-2">
+                <Receipt className="h-4 w-4 text-slate-600" />
+                <h3 className="text-sm font-bold text-slate-900">Foto Struk</h3>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setIsReceiptZoomed((z) => !z)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <ZoomIn className="h-3.5 w-3.5" />
+                  <span>{isReceiptZoomed ? 'Normal' : 'Zoom'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewReceiptUrl('')}
+                  aria-label="Tutup preview struk"
+                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <div className="overflow-auto rounded-2xl bg-slate-100 p-2">
+              <img
+                src={previewReceiptUrl}
+                alt="Lampiran struk transaksi"
+                onClick={() => setIsReceiptZoomed((z) => !z)}
+                className={`mx-auto cursor-zoom-in rounded-xl transition-transform duration-200 ${
+                  isReceiptZoomed
+                    ? 'w-[160%] max-w-none cursor-zoom-out'
+                    : 'max-h-[65vh] w-full object-contain'
+                }`}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Tambah Transaksi (termasuk Transfer & Struk) */}
       <TransactionModal
         isOpen={isTxModalOpen}
         onClose={() => setIsTxModalOpen(false)}
@@ -933,6 +1021,7 @@ export default function FinanceTab({ userId, refreshKey = 0 }) {
         wallets={wallets}
         categories={categories}
         onSaved={fetchFinanceData}
+        onBudgetAlert={onBudgetAlert}
       />
 
       {/* Modal Tambah / Edit Dompet */}

@@ -1,0 +1,1413 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  AlertCircle,
+  CheckCircle2,
+  Coins,
+  Edit3,
+  HandCoins,
+  Loader2,
+  PiggyBank,
+  Plus,
+  Target,
+  Trash2,
+  X,
+} from 'lucide-react'
+import {
+  formatRupiah,
+  formatShortDate,
+  getCurrentMonthRange,
+  getTodayDateString,
+} from '../lib/format'
+import { supabase } from '../lib/supabase'
+
+const SUB_TABS = [
+  { id: 'anggaran', label: 'Anggaran', icon: Target },
+  { id: 'tabungan', label: 'Tabungan', icon: PiggyBank },
+  { id: 'utang', label: 'Utang/Piutang', icon: HandCoins },
+]
+
+export default function PlanningTab({
+  userId,
+  refreshKey = 0,
+  hideBalances = false,
+  onFinanceChanged,
+}) {
+  const [subTab, setSubTab] = useState('anggaran')
+  const [isLoading, setIsLoading] = useState(true)
+  const [errorMessage, setErrorMessage] = useState('')
+  const [toastMessage, setToastMessage] = useState('')
+
+  // Shared finance metadata
+  const [wallets, setWallets] = useState([])
+  const [categories, setCategories] = useState([])
+  const [monthExpenses, setMonthExpenses] = useState([])
+
+  // 1. Budgets state
+  const [budgets, setBudgets] = useState([])
+  const [isBudgetModalOpen, setIsBudgetModalOpen] = useState(false)
+  const [editingBudget, setEditingBudget] = useState(null)
+  const [budgetCategory, setBudgetCategory] = useState('')
+  const [budgetLimit, setBudgetLimit] = useState('')
+  const [isSavingBudget, setIsSavingBudget] = useState(false)
+
+  // 2. Savings Goals state
+  const [goals, setGoals] = useState([])
+  const [isGoalModalOpen, setIsGoalModalOpen] = useState(false)
+  const [editingGoal, setEditingGoal] = useState(null)
+  const [goalName, setGoalName] = useState('')
+  const [goalTarget, setGoalTarget] = useState('')
+  const [goalCurrent, setGoalCurrent] = useState('0')
+  const [goalDeadline, setGoalDeadline] = useState('')
+  const [isSavingGoal, setIsSavingGoal] = useState(false)
+
+  // Top-up Tabungan modal
+  const [topUpGoal, setTopUpGoal] = useState(null)
+  const [topUpAmount, setTopUpAmount] = useState('')
+  const [topUpDeductWallet, setTopUpDeductWallet] = useState(true)
+  const [topUpWalletId, setTopUpWalletId] = useState('')
+  const [isSavingTopUp, setIsSavingTopUp] = useState(false)
+
+  // 3. Debts state
+  const [debts, setDebts] = useState([])
+  const [debtFilter, setDebtFilter] = useState('unpaid')
+  const [isDebtModalOpen, setIsDebtModalOpen] = useState(false)
+  const [debtType, setDebtType] = useState('hutang')
+  const [debtPerson, setDebtPerson] = useState('')
+  const [debtAmount, setDebtAmount] = useState('')
+  const [debtDescription, setDebtDescription] = useState('')
+  const [debtDueDate, setDebtDueDate] = useState('')
+  const [isSavingDebt, setIsSavingDebt] = useState(false)
+
+  // Settle Debt modal
+  const [settlingDebt, setSettlingDebt] = useState(null)
+  const [settleWalletId, setSettleWalletId] = useState('')
+  const [isSettlingDebt, setIsSettlingDebt] = useState(false)
+
+  const monthRange = useMemo(() => getCurrentMonthRange(), [])
+
+  const displayMoney = (amount) =>
+    hideBalances ? 'Rp •••••••' : formatRupiah(amount)
+
+  const showToast = (msg) => {
+    setToastMessage(msg)
+    setTimeout(() => setToastMessage(''), 3500)
+  }
+
+  const fetchPlanningData = useCallback(async () => {
+    if (!supabase || !userId) return
+    setErrorMessage('')
+    try {
+      const [
+        walletsRes,
+        categoriesRes,
+        txRes,
+        budgetsRes,
+        goalsRes,
+        debtsRes,
+      ] = await Promise.all([
+        supabase
+          .from('wallets')
+          .select('id, name')
+          .order('created_at', { ascending: true }),
+        supabase
+          .from('categories')
+          .select('id, name, type')
+          .order('created_at', { ascending: true }),
+        supabase
+          .from('transactions')
+          .select('id, amount, category_id, type, transaction_date')
+          .eq('type', 'expense')
+          .gte('transaction_date', monthRange.start)
+          .lte('transaction_date', monthRange.end),
+        supabase
+          .from('budgets')
+          .select('*')
+          .order('created_at', { ascending: true }),
+        supabase
+          .from('savings_goals')
+          .select('*')
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('debts')
+          .select('*')
+          .order('due_date', { ascending: true, nullsFirst: false })
+          .order('created_at', { ascending: false }),
+      ])
+
+      if (walletsRes.error) throw walletsRes.error
+      if (categoriesRes.error) throw categoriesRes.error
+      if (txRes.error) throw txRes.error
+      if (budgetsRes.error) throw budgetsRes.error
+      if (goalsRes.error) throw goalsRes.error
+      if (debtsRes.error) throw debtsRes.error
+
+      setWallets(walletsRes.data ?? [])
+      setCategories(categoriesRes.data ?? [])
+      setMonthExpenses(txRes.data ?? [])
+      setBudgets(budgetsRes.data ?? [])
+      setGoals(goalsRes.data ?? [])
+      setDebts(debtsRes.data ?? [])
+    } catch (err) {
+      setErrorMessage(
+        err?.message || 'Gagal memuat data perencanaan dari Supabase.',
+      )
+    } finally {
+      setIsLoading(false)
+    }
+  }, [userId, monthRange.start, monthRange.end])
+
+  useEffect(() => {
+    fetchPlanningData()
+  }, [fetchPlanningData, refreshKey])
+
+  const expenseCategories = useMemo(
+    () => categories.filter((c) => c.type === 'expense'),
+    [categories],
+  )
+
+  const spentByCategoryName = useMemo(() => {
+    const idToName = new Map()
+    categories.forEach((c) => idToName.set(c.id, c.name))
+
+    const totals = new Map()
+    monthExpenses.forEach((tx) => {
+      if (tx.type !== 'expense') return
+      const name = idToName.get(tx.category_id)
+      if (!name) return
+      totals.set(name, (totals.get(name) || 0) + (Number(tx.amount) || 0))
+    })
+    return totals
+  }, [categories, monthExpenses])
+
+  // Helper: ensure category exists by name & type (returns category_id)
+  const ensureCategoryId = async (name, type) => {
+    const existing = categories.find(
+      (c) => c.type === type && c.name.toLowerCase() === name.toLowerCase(),
+    )
+    if (existing) return existing.id
+
+    const { data, error } = await supabase
+      .from('categories')
+      .insert({ user_id: userId, name, type })
+      .select('id')
+      .single()
+
+    if (!error && data?.id) {
+      return data.id
+    }
+
+    const fallback = categories.find((c) => c.type === type)
+    return fallback?.id ?? null
+  }
+
+  // ==================== 1. BUDGETS HANDLERS ====================
+  const openAddBudgetModal = () => {
+    setEditingBudget(null)
+    setBudgetCategory(expenseCategories[0]?.name ?? '')
+    setBudgetLimit('')
+    setIsBudgetModalOpen(true)
+  }
+
+  const openEditBudgetModal = (budget) => {
+    setEditingBudget(budget)
+    setBudgetCategory(budget.category || '')
+    setBudgetLimit(String(budget.monthly_limit ?? ''))
+    setIsBudgetModalOpen(true)
+  }
+
+  const handleSaveBudget = async (e) => {
+    e.preventDefault()
+    if (!supabase || !userId || isSavingBudget) return
+    const trimmedCat = budgetCategory.trim()
+    const numericLimit = Number(budgetLimit)
+    if (!trimmedCat || !numericLimit || numericLimit <= 0) {
+      setErrorMessage('Kategori dan batas anggaran (> 0) wajib diisi.')
+      return
+    }
+
+    setIsSavingBudget(true)
+    setErrorMessage('')
+    try {
+      if (editingBudget) {
+        const { error } = await supabase
+          .from('budgets')
+          .update({ category: trimmedCat, monthly_limit: numericLimit })
+          .eq('id', editingBudget.id)
+        if (error) throw error
+      } else {
+        const { error } = await supabase.from('budgets').insert({
+          user_id: userId,
+          category: trimmedCat,
+          monthly_limit: numericLimit,
+        })
+        if (error) throw error
+      }
+      setIsBudgetModalOpen(false)
+      await fetchPlanningData()
+    } catch (err) {
+      setErrorMessage(err?.message || 'Gagal menyimpan anggaran.')
+    } finally {
+      setIsSavingBudget(false)
+    }
+  }
+
+  const handleDeleteBudget = async (id) => {
+    if (!supabase) return
+    try {
+      const { error } = await supabase.from('budgets').delete().eq('id', id)
+      if (error) throw error
+      setBudgets((prev) => prev.filter((b) => b.id !== id))
+    } catch (err) {
+      setErrorMessage(err?.message || 'Gagal menghapus anggaran.')
+    }
+  }
+
+  // ==================== 2. SAVINGS GOALS HANDLERS ====================
+  const openAddGoalModal = () => {
+    setEditingGoal(null)
+    setGoalName('')
+    setGoalTarget('')
+    setGoalCurrent('0')
+    setGoalDeadline('')
+    setIsGoalModalOpen(true)
+  }
+
+  const openEditGoalModal = (goal) => {
+    setEditingGoal(goal)
+    setGoalName(goal.name || '')
+    setGoalTarget(String(goal.target_amount ?? ''))
+    setGoalCurrent(String(goal.current_amount ?? 0))
+    setGoalDeadline(goal.deadline || '')
+    setIsGoalModalOpen(true)
+  }
+
+  const handleSaveGoal = async (e) => {
+    e.preventDefault()
+    if (!supabase || !userId || isSavingGoal) return
+    const trimmedName = goalName.trim()
+    const targetAmt = Number(goalTarget)
+    const currentAmt = Number(goalCurrent) || 0
+    if (!trimmedName || !targetAmt || targetAmt <= 0) {
+      setErrorMessage('Nama target dan nominal target (> 0) wajib diisi.')
+      return
+    }
+
+    setIsSavingGoal(true)
+    setErrorMessage('')
+    try {
+      const status = currentAmt >= targetAmt ? 'completed' : 'active'
+      const payload = {
+        name: trimmedName,
+        target_amount: targetAmt,
+        current_amount: currentAmt,
+        deadline: goalDeadline || null,
+        status,
+      }
+
+      if (editingGoal) {
+        const { error } = await supabase
+          .from('savings_goals')
+          .update(payload)
+          .eq('id', editingGoal.id)
+        if (error) throw error
+      } else {
+        const { error } = await supabase
+          .from('savings_goals')
+          .insert({ ...payload, user_id: userId })
+        if (error) throw error
+      }
+      setIsGoalModalOpen(false)
+      await fetchPlanningData()
+    } catch (err) {
+      setErrorMessage(err?.message || 'Gagal menyimpan target tabungan.')
+    } finally {
+      setIsSavingGoal(false)
+    }
+  }
+
+  const handleDeleteGoal = async (id) => {
+    if (!supabase) return
+    try {
+      const { error } = await supabase
+        .from('savings_goals')
+        .delete()
+        .eq('id', id)
+      if (error) throw error
+      setGoals((prev) => prev.filter((g) => g.id !== id))
+    } catch (err) {
+      setErrorMessage(err?.message || 'Gagal menghapus target tabungan.')
+    }
+  }
+
+  const openTopUpModal = (goal) => {
+    setTopUpGoal(goal)
+    setTopUpAmount('')
+    setTopUpDeductWallet(wallets.length > 0)
+    setTopUpWalletId(wallets[0]?.id ?? '')
+  }
+
+  const handleTopUpGoal = async (e) => {
+    e.preventDefault()
+    if (!supabase || !userId || !topUpGoal || isSavingTopUp) return
+    const addAmt = Number(topUpAmount)
+    if (!addAmt || addAmt <= 0) {
+      setErrorMessage('Nominal pengisian tabungan harus lebih dari 0.')
+      return
+    }
+
+    setIsSavingTopUp(true)
+    setErrorMessage('')
+    try {
+      const newCurrent = (Number(topUpGoal.current_amount) || 0) + addAmt
+      const targetAmt = Number(topUpGoal.target_amount) || 0
+      const nextStatus = newCurrent >= targetAmt ? 'completed' : 'active'
+
+      const { error: goalErr } = await supabase
+        .from('savings_goals')
+        .update({
+          current_amount: newCurrent,
+          status: nextStatus,
+        })
+        .eq('id', topUpGoal.id)
+      if (goalErr) throw goalErr
+
+      if (topUpDeductWallet && topUpWalletId) {
+        const categoryId = await ensureCategoryId('Tabungan', 'expense')
+        const { error: txErr } = await supabase.from('transactions').insert({
+          user_id: userId,
+          wallet_id: topUpWalletId,
+          category_id: categoryId,
+          type: 'expense',
+          amount: addAmt,
+          transaction_date: getTodayDateString(),
+          description: `Isi Tabungan: ${topUpGoal.name}`,
+        })
+        if (txErr) throw txErr
+        onFinanceChanged?.()
+      }
+
+      setTopUpGoal(null)
+      showToast(`Tabungan "${topUpGoal.name}" berhasil ditambah ${formatRupiah(addAmt)}.`)
+      await fetchPlanningData()
+    } catch (err) {
+      setErrorMessage(err?.message || 'Gagal mengisi tabungan.')
+    } finally {
+      setIsSavingTopUp(false)
+    }
+  }
+
+  // ==================== 3. DEBTS HANDLERS ====================
+  const openAddDebtModal = () => {
+    setDebtType('hutang')
+    setDebtPerson('')
+    setDebtAmount('')
+    setDebtDescription('')
+    setDebtDueDate('')
+    setIsDebtModalOpen(true)
+  }
+
+  const handleSaveDebt = async (e) => {
+    e.preventDefault()
+    if (!supabase || !userId || isSavingDebt) return
+    const trimmedPerson = debtPerson.trim()
+    const numericAmount = Number(debtAmount)
+    if (!trimmedPerson || !numericAmount || numericAmount <= 0) {
+      setErrorMessage('Nama orang dan nominal (> 0) wajib diisi.')
+      return
+    }
+
+    setIsSavingDebt(true)
+    setErrorMessage('')
+    try {
+      const { error } = await supabase.from('debts').insert({
+        user_id: userId,
+        type: debtType,
+        person_name: trimmedPerson,
+        amount: numericAmount,
+        description: debtDescription.trim() || null,
+        due_date: debtDueDate || null,
+        status: 'unpaid',
+      })
+      if (error) throw error
+      setIsDebtModalOpen(false)
+      await fetchPlanningData()
+    } catch (err) {
+      setErrorMessage(err?.message || 'Gagal menyimpan catatan utang/piutang.')
+    } finally {
+      setIsSavingDebt(false)
+    }
+  }
+
+  const handleDeleteDebt = async (id) => {
+    if (!supabase) return
+    try {
+      const { error } = await supabase.from('debts').delete().eq('id', id)
+      if (error) throw error
+      setDebts((prev) => prev.filter((d) => d.id !== id))
+    } catch (err) {
+      setErrorMessage(err?.message || 'Gagal menghapus catatan.')
+    }
+  }
+
+  const openSettleModal = (debt) => {
+    setSettlingDebt(debt)
+    setSettleWalletId(wallets[0]?.id ?? '')
+  }
+
+  const handleConfirmSettleDebt = async (e) => {
+    e.preventDefault()
+    if (!supabase || !userId || !settlingDebt || isSettlingDebt) return
+
+    setIsSettlingDebt(true)
+    setErrorMessage('')
+    try {
+      const isPiutang = settlingDebt.type === 'piutang'
+      const txType = isPiutang ? 'income' : 'expense'
+      const catName = isPiutang ? 'Pelunasan Piutang' : 'Pelunasan Utang'
+
+      if (settleWalletId) {
+        const categoryId = await ensureCategoryId(catName, txType)
+        const { error: txErr } = await supabase.from('transactions').insert({
+          user_id: userId,
+          wallet_id: settleWalletId,
+          category_id: categoryId,
+          type: txType,
+          amount: Number(settlingDebt.amount) || 0,
+          transaction_date: getTodayDateString(),
+          description: `${catName} - ${settlingDebt.person_name}${settlingDebt.description ? ` (${settlingDebt.description})` : ''}`,
+        })
+        if (txErr) throw txErr
+        onFinanceChanged?.()
+      }
+
+      const { error: updateErr } = await supabase
+        .from('debts')
+        .update({
+          status: 'paid',
+          paid_at: new Date().toISOString(),
+        })
+        .eq('id', settlingDebt.id)
+      if (updateErr) throw updateErr
+
+      setSettlingDebt(null)
+      showToast(
+        `${isPiutang ? 'Piutang' : 'Utang'} ${settlingDebt.person_name} ditandai lunas.`,
+      )
+      await fetchPlanningData()
+    } catch (err) {
+      setErrorMessage(err?.message || 'Gagal menandai lunas.')
+    } finally {
+      setIsSettlingDebt(false)
+    }
+  }
+
+  const debtSummary = useMemo(() => {
+    let totalHutang = 0
+    let totalPiutang = 0
+    let unpaidCount = 0
+    let paidCount = 0
+    debts.forEach((d) => {
+      if (d.status === 'paid') {
+        paidCount += 1
+      } else {
+        unpaidCount += 1
+        if (d.type === 'piutang') totalPiutang += Number(d.amount) || 0
+        else totalHutang += Number(d.amount) || 0
+      }
+    })
+    return { totalHutang, totalPiutang, unpaidCount, paidCount }
+  }, [debts])
+
+  const filteredDebts = useMemo(
+    () =>
+      debts.filter((d) =>
+        debtFilter === 'paid' ? d.status === 'paid' : d.status !== 'paid',
+      ),
+    [debts, debtFilter],
+  )
+
+  if (isLoading) {
+    return (
+      <div className="flex flex-col items-center justify-center py-16 text-slate-500">
+        <Loader2 className="h-6 w-6 animate-spin text-slate-400" />
+        <p className="mt-2 text-xs font-medium">Memuat data perencanaan...</p>
+      </div>
+    )
+  }
+
+  return (
+    <div className="space-y-5">
+      {errorMessage && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+          <span>{errorMessage}</span>
+        </div>
+      )}
+
+      {toastMessage && (
+        <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-700">
+          {toastMessage}
+        </div>
+      )}
+
+      {/* Sub-tab Selector */}
+      <div className="grid grid-cols-3 gap-1.5 rounded-2xl bg-slate-200/70 p-1.5">
+        {SUB_TABS.map((tab) => {
+          const Icon = tab.icon
+          const active = subTab === tab.id
+          return (
+            <button
+              key={tab.id}
+              id={`planning-subtab-${tab.id}`}
+              type="button"
+              onClick={() => setSubTab(tab.id)}
+              className={`flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-semibold transition ${
+                active
+                  ? 'bg-white text-slate-900 shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              <span>{tab.label}</span>
+            </button>
+          )
+        })}
+      </div>
+
+      {/* ==================== SUB-TAB 1: ANGGARAN ==================== */}
+      {subTab === 'anggaran' && (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">
+                Anggaran Bulan {monthRange.label}
+              </h2>
+              <p className="text-[11px] text-slate-400">
+                Peringatan otomatis saat pengeluaran kategori mencapai &ge; 80%
+              </p>
+            </div>
+            <button
+              id="add-budget-button"
+              type="button"
+              onClick={openAddBudgetModal}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Anggaran</span>
+            </button>
+          </div>
+
+          {budgets.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-xs text-slate-400">
+              Belum ada batas anggaran bulanan. Klik &quot;+ Anggaran&quot; untuk
+              mengatur batas pengeluaran per kategori.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              {budgets.map((budget) => {
+                const limit = Number(budget.monthly_limit) || 0
+                const spent = spentByCategoryName.get(budget.category) || 0
+                const pct = limit > 0 ? Math.round((spent / limit) * 100) : 0
+                const clampedPct = Math.min(pct, 100)
+
+                const barColor =
+                  pct >= 100
+                    ? 'bg-rose-500'
+                    : pct >= 80
+                      ? 'bg-amber-500'
+                      : 'bg-emerald-500'
+                const badgeClass =
+                  pct >= 100
+                    ? 'bg-rose-100 text-rose-700'
+                    : pct >= 80
+                      ? 'bg-amber-100 text-amber-800'
+                      : 'bg-emerald-100 text-emerald-700'
+
+                return (
+                  <div
+                    key={budget.id}
+                    className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-2xs"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <h3 className="truncate text-sm font-bold text-slate-900">
+                          {budget.category}
+                        </h3>
+                        <p className="mt-0.5 text-xs text-slate-500">
+                          {displayMoney(spent)} / {displayMoney(limit)}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${badgeClass}`}
+                        >
+                          {pct}%
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => openEditBudgetModal(budget)}
+                          aria-label={`Edit anggaran ${budget.category}`}
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteBudget(budget.id)}
+                          aria-label={`Hapus anggaran ${budget.category}`}
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="mt-3 h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${barColor}`}
+                        style={{ width: `${clampedPct}%` }}
+                      />
+                    </div>
+
+                    <p className="mt-2 text-[11px] text-slate-400">
+                      {spent >= limit
+                        ? `Melebihi batas sebesar ${displayMoney(spent - limit)}`
+                        : `Sisa anggaran: ${displayMoney(limit - spent)}`}
+                    </p>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* ==================== SUB-TAB 2: TABUNGAN ==================== */}
+      {subTab === 'tabungan' && (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">
+                Target Tabungan
+              </h2>
+              <p className="text-[11px] text-slate-400">
+                {goals.length} target tercatat
+              </p>
+            </div>
+            <button
+              id="add-goal-button"
+              type="button"
+              onClick={openAddGoalModal}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Target</span>
+            </button>
+          </div>
+
+          {goals.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-xs text-slate-400">
+              Belum ada target tabungan. Klik &quot;+ Target&quot; untuk mulai
+              menabung.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              {goals.map((goal) => {
+                const target = Number(goal.target_amount) || 0
+                const current = Number(goal.current_amount) || 0
+                const pct = target > 0 ? Math.round((current / target) * 100) : 0
+                const remaining = Math.max(0, target - current)
+                const isCompleted =
+                  goal.status === 'completed' || current >= target
+
+                return (
+                  <div
+                    key={goal.id}
+                    className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-2xs"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <h3 className="truncate text-sm font-bold text-slate-900">
+                            {goal.name}
+                          </h3>
+                          {isCompleted && (
+                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                              <CheckCircle2 className="h-3 w-3" />
+                              Tercapai
+                            </span>
+                          )}
+                        </div>
+                        {goal.deadline && (
+                          <p className="mt-0.5 text-[11px] text-slate-400">
+                            Target: {formatShortDate(goal.deadline)}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => openEditGoalModal(goal)}
+                          aria-label={`Edit target ${goal.name}`}
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteGoal(goal.id)}
+                          aria-label={`Hapus target ${goal.name}`}
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="mt-3 flex items-baseline justify-between text-xs">
+                      <span className="font-bold text-slate-900">
+                        {displayMoney(current)}
+                      </span>
+                      <span className="text-slate-400">
+                        dari {displayMoney(target)} ({pct}%)
+                      </span>
+                    </div>
+
+                    <div className="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${
+                          isCompleted ? 'bg-emerald-500' : 'bg-sky-500'
+                        }`}
+                        style={{ width: `${Math.min(pct, 100)}%` }}
+                      />
+                    </div>
+
+                    <div className="mt-3 flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-400">
+                        {isCompleted
+                          ? 'Target tabungan telah terpenuhi!'
+                          : `Kurang ${displayMoney(remaining)}`}
+                      </span>
+                      {!isCompleted && (
+                        <button
+                          type="button"
+                          onClick={() => openTopUpModal(goal)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-800"
+                        >
+                          <Coins className="h-3.5 w-3.5" />
+                          <span>Isi Tabungan</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* ==================== SUB-TAB 3: UTANG / PIUTANG ==================== */}
+      {subTab === 'utang' && (
+        <section className="space-y-4">
+          {/* Ringkasan Total Utang & Piutang Belum Lunas */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="rounded-2xl border border-rose-200/80 bg-rose-50/60 p-4">
+              <p className="text-xs font-medium text-rose-700">
+                Total Utang Belum Lunas
+              </p>
+              <p className="mt-1 text-xl font-bold text-rose-700">
+                {displayMoney(debtSummary.totalHutang)}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-emerald-200/80 bg-emerald-50/60 p-4">
+              <p className="text-xs font-medium text-emerald-700">
+                Total Piutang Belum Lunas
+              </p>
+              <p className="mt-1 text-xl font-bold text-emerald-700">
+                {displayMoney(debtSummary.totalPiutang)}
+              </p>
+            </div>
+          </div>
+
+          {/* Filter & Tambah */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex rounded-xl bg-slate-200/70 p-1">
+              <button
+                type="button"
+                onClick={() => setDebtFilter('unpaid')}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  debtFilter === 'unpaid'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Belum Lunas ({debtSummary.unpaidCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setDebtFilter('paid')}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  debtFilter === 'paid'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Lunas ({debtSummary.paidCount})
+              </button>
+            </div>
+
+            <button
+              id="add-debt-button"
+              type="button"
+              onClick={openAddDebtModal}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Catat</span>
+            </button>
+          </div>
+
+          {filteredDebts.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-xs text-slate-400">
+              {debtFilter === 'unpaid'
+                ? 'Tidak ada catatan utang/piutang yang belum lunas.'
+                : 'Belum ada riwayat utang/piutang yang lunas.'}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              {filteredDebts.map((debt) => {
+                const isPiutang = debt.type === 'piutang'
+                const isPaid = debt.status === 'paid'
+                return (
+                  <div
+                    key={debt.id}
+                    className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-2xs"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
+                              isPiutang
+                                ? 'bg-emerald-100 text-emerald-700'
+                                : 'bg-rose-100 text-rose-700'
+                            }`}
+                          >
+                            {isPiutang ? 'Piutang' : 'Utang'}
+                          </span>
+                          {isPaid && (
+                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                              Lunas
+                            </span>
+                          )}
+                        </div>
+                        <h3 className="mt-1.5 truncate text-sm font-bold text-slate-900">
+                          {debt.person_name}
+                        </h3>
+                        {debt.description && (
+                          <p className="mt-0.5 text-xs text-slate-500">
+                            {debt.description}
+                          </p>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteDebt(debt.id)}
+                        aria-label={`Hapus catatan ${debt.person_name}`}
+                        className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="mt-3 flex items-center justify-between gap-2">
+                      <div>
+                        <p
+                          className={`text-base font-bold ${
+                            isPiutang ? 'text-emerald-600' : 'text-rose-600'
+                          }`}
+                        >
+                          {displayMoney(debt.amount)}
+                        </p>
+                        {debt.due_date && (
+                          <p className="text-[11px] text-slate-400">
+                            Jatuh tempo: {formatShortDate(debt.due_date)}
+                          </p>
+                        )}
+                      </div>
+
+                      {!isPaid && (
+                        <button
+                          type="button"
+                          onClick={() => openSettleModal(debt)}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 transition hover:border-slate-900 hover:bg-slate-900 hover:text-white"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          <span>Tandai Lunas</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* ==================== MODAL ANGGARAN ==================== */}
+      {isBudgetModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 backdrop-blur-xs sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-base font-bold text-slate-900">
+                {editingBudget ? 'Edit Anggaran' : 'Tambah Anggaran Bulanan'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsBudgetModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveBudget} className="mt-4 space-y-3.5">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Kategori Pengeluaran
+                </label>
+                {expenseCategories.length > 0 ? (
+                  <select
+                    required
+                    value={budgetCategory}
+                    onChange={(e) => setBudgetCategory(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                  >
+                    {expenseCategories.map((c) => (
+                      <option key={c.id} value={c.name}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    required
+                    value={budgetCategory}
+                    onChange={(e) => setBudgetCategory(e.target.value)}
+                    placeholder="Contoh: Makan & Minum"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                  />
+                )}
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Batas Bulanan (Rp)
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  required
+                  value={budgetLimit}
+                  onChange={(e) => setBudgetLimit(e.target.value)}
+                  placeholder="Contoh: 1500000"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={isSavingBudget}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 py-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+              >
+                {isSavingBudget ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <span>Simpan Anggaran</span>
+                )}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL TARGET TABUNGAN ==================== */}
+      {isGoalModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 backdrop-blur-xs sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-base font-bold text-slate-900">
+                {editingGoal ? 'Edit Target Tabungan' : 'Tambah Target Tabungan'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsGoalModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveGoal} className="mt-4 space-y-3.5">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Nama Target
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={goalName}
+                  onChange={(e) => setGoalName(e.target.value)}
+                  placeholder="Contoh: Dana Darurat, Laptop Baru"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-600">
+                    Nominal Target (Rp)
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    required
+                    value={goalTarget}
+                    onChange={(e) => setGoalTarget(e.target.value)}
+                    placeholder="5000000"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-600">
+                    Terkumpul (Rp)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    value={goalCurrent}
+                    onChange={(e) => setGoalCurrent(e.target.value)}
+                    placeholder="0"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Target Tanggal (Opsional)
+                </label>
+                <input
+                  type="date"
+                  value={goalDeadline}
+                  onChange={(e) => setGoalDeadline(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={isSavingGoal}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 py-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+              >
+                {isSavingGoal ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <span>Simpan Target</span>
+                )}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL ISI TABUNGAN ==================== */}
+      {topUpGoal && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 backdrop-blur-xs sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Isi Tabungan
+                </h3>
+                <p className="text-xs text-slate-500">{topUpGoal.name}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTopUpGoal(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={handleTopUpGoal} className="mt-4 space-y-3.5">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Nominal Tambahan (Rp)
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  required
+                  value={topUpAmount}
+                  onChange={(e) => setTopUpAmount(e.target.value)}
+                  placeholder="Contoh: 250000"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none"
+                />
+              </div>
+
+              <div className="space-y-2.5 rounded-2xl border border-slate-200 bg-slate-50 p-3.5">
+                <label className="flex cursor-pointer items-start gap-2.5 text-xs font-medium text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={topUpDeductWallet}
+                    onChange={(e) => setTopUpDeductWallet(e.target.checked)}
+                    disabled={wallets.length === 0}
+                    className="mt-0.5 h-4 w-4 rounded border-slate-300"
+                  />
+                  <span>
+                    Sekaligus potong saldo dompet (dicatat sebagai Pengeluaran
+                    kategori Tabungan)
+                  </span>
+                </label>
+
+                {topUpDeductWallet && wallets.length > 0 && (
+                  <select
+                    value={topUpWalletId}
+                    onChange={(e) => setTopUpWalletId(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
+                  >
+                    {wallets.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              <button
+                type="submit"
+                disabled={isSavingTopUp}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 py-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+              >
+                {isSavingTopUp ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <span>Simpan Pengisian</span>
+                )}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL TAMBAH UTANG/PIUTANG ==================== */}
+      {isDebtModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 backdrop-blur-xs sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-base font-bold text-slate-900">
+                Catat Utang / Piutang
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsDebtModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveDebt} className="mt-4 space-y-3.5">
+              <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-100 p-1">
+                <button
+                  type="button"
+                  onClick={() => setDebtType('hutang')}
+                  className={`rounded-lg py-2 text-xs font-semibold transition ${
+                    debtType === 'hutang'
+                      ? 'bg-rose-600 text-white'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  Utang (Saya Berutang)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDebtType('piutang')}
+                  className={`rounded-lg py-2 text-xs font-semibold transition ${
+                    debtType === 'piutang'
+                      ? 'bg-emerald-600 text-white'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  Piutang (Orang Berutang)
+                </button>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Nama Orang / Pihak
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={debtPerson}
+                  onChange={(e) => setDebtPerson(e.target.value)}
+                  placeholder="Contoh: Budi"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-600">
+                    Nominal (Rp)
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    required
+                    value={debtAmount}
+                    onChange={(e) => setDebtAmount(e.target.value)}
+                    placeholder="100000"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-600">
+                    Jatuh Tempo (Opsional)
+                  </label>
+                  <input
+                    type="date"
+                    value={debtDueDate}
+                    onChange={(e) => setDebtDueDate(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Keterangan (Opsional)
+                </label>
+                <input
+                  type="text"
+                  value={debtDescription}
+                  onChange={(e) => setDebtDescription(e.target.value)}
+                  placeholder="Contoh: Talangan makan bersama"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={isSavingDebt}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 py-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+              >
+                {isSavingDebt ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <span>Simpan Catatan</span>
+                )}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL KONFIRMASI LUNAS ==================== */}
+      {settlingDebt && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 backdrop-blur-xs sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Konfirmasi Pelunasan
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {settlingDebt.type === 'piutang' ? 'Piutang' : 'Utang'} —{' '}
+                  {settlingDebt.person_name} ({formatRupiah(settlingDebt.amount)})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSettlingDebt(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleConfirmSettleDebt}
+              className="mt-4 space-y-3.5"
+            >
+              <p className="text-xs leading-relaxed text-slate-600">
+                Pelunasan ini akan otomatis dicatat ke Keuangan sebagai{' '}
+                <span className="font-semibold text-slate-900">
+                  {settlingDebt.type === 'piutang'
+                    ? 'Pemasukan'
+                    : 'Pengeluaran'}
+                </span>{' '}
+                dan memperbarui saldo dompet yang dipilih.
+              </p>
+
+              {wallets.length > 0 && (
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-600">
+                    Pilih Dompet
+                  </label>
+                  <select
+                    value={settleWalletId}
+                    onChange={(e) => setSettleWalletId(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                  >
+                    {wallets.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={isSettlingDebt}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 py-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+              >
+                {isSettlingDebt ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <span>Konfirmasi Lunas</span>
+                )}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
