@@ -4,6 +4,7 @@ import {
   Bell,
   BellOff,
   CalendarCheck,
+  HeartHandshake,
   Home,
   Info,
   Loader2,
@@ -14,10 +15,12 @@ import {
   ShieldCheck,
   Sun,
   Target,
+  User,
   Wallet,
   Wrench,
   X,
 } from 'lucide-react'
+import { useWorkspace } from '../context/WorkspaceContext'
 import {
   disableNotifications,
   enableNotifications,
@@ -40,6 +43,7 @@ import PlanningTab from './PlanningTab'
 import SecurityDataModal from './SecurityDataModal'
 import ServiceTab from './ServiceTab'
 import TransactionModal from './TransactionModal'
+import WorkspaceModal from './WorkspaceModal'
 
 const NAV_TABS = [
   { id: 'beranda', label: 'Beranda', icon: Home },
@@ -51,10 +55,12 @@ const NAV_TABS = [
 ]
 
 export default function DashboardLayout({ session }) {
+  const { workspaces, activeWorkspace, setActiveWorkspaceById } = useWorkspace()
   const [activeTab, setActiveTab] = useState('beranda')
   const [isLoggingOut, setIsLoggingOut] = useState(false)
   const [logoutError, setLogoutError] = useState('')
   const [isQuickAddOpen, setIsQuickAddOpen] = useState(false)
+  const [isWorkspaceModalOpen, setIsWorkspaceModalOpen] = useState(false)
   const [financeRefreshKey, setFinanceRefreshKey] = useState(0)
   const [budgetAlertMessage, setBudgetAlertMessage] = useState('')
 
@@ -260,6 +266,56 @@ export default function DashboardLayout({ session }) {
           </div>
         </div>
 
+        {/* Switcher Ruang Kerja (Pribadi vs Ruang Bersama) */}
+        <div className="border-b border-slate-100 px-3 py-3 dark:border-slate-800">
+          <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-800/80">
+            <button
+              id="sidebar-ws-personal"
+              type="button"
+              onClick={() => setActiveWorkspaceById(null)}
+              className={`inline-flex items-center justify-center gap-1 rounded-lg py-1.5 text-[11px] font-semibold transition ${
+                !activeWorkspace
+                  ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-900 dark:text-white'
+                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+              }`}
+            >
+              <User className="h-3 w-3" />
+              <span>Pribadi</span>
+            </button>
+            <button
+              id="sidebar-ws-shared"
+              type="button"
+              onClick={() => {
+                if (workspaces.length > 0) {
+                  setActiveWorkspaceById(workspaces[0].id)
+                } else {
+                  setIsWorkspaceModalOpen(true)
+                }
+              }}
+              className={`inline-flex items-center justify-center gap-1 rounded-lg py-1.5 text-[11px] font-semibold transition ${
+                activeWorkspace
+                  ? 'bg-fuchsia-600 text-white shadow-2xs'
+                  : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+              }`}
+            >
+              <HeartHandshake className="h-3 w-3" />
+              <span className="truncate">
+                {workspaces[0]?.name ? 'Bersama' : 'Gabung'}
+              </span>
+            </button>
+          </div>
+          <button
+            id="sidebar-manage-workspace"
+            type="button"
+            onClick={() => setIsWorkspaceModalOpen(true)}
+            className="mt-1.5 w-full rounded-lg py-1 text-center text-[11px] font-medium text-fuchsia-600 transition hover:bg-fuchsia-50 dark:text-fuchsia-400 dark:hover:bg-fuchsia-500/10"
+          >
+            {activeWorkspace
+              ? `Ruang: ${activeWorkspace.name} • Kelola`
+              : 'Kelola Ruang Bersama'}
+          </button>
+        </div>
+
         {/* Menu Navigasi */}
         <nav className="flex-1 space-y-1 px-3 py-4">
           {NAV_TABS.map((tab) => {
@@ -446,10 +502,73 @@ export default function DashboardLayout({ session }) {
               </button>
             </div>
           </div>
+          {/* Switcher Ruang Kerja (khusus Mobile < md) */}
+          <div className="flex items-center justify-between gap-2 border-t border-slate-100 px-4 py-2 dark:border-slate-800">
+            <div className="inline-flex rounded-xl bg-slate-100 p-0.5 dark:bg-slate-800/80">
+              <button
+                type="button"
+                onClick={() => setActiveWorkspaceById(null)}
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+                  !activeWorkspace
+                    ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-900 dark:text-white'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                <User className="h-3 w-3" />
+                <span>Pribadi</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (workspaces.length > 0) {
+                    setActiveWorkspaceById(workspaces[0].id)
+                  } else {
+                    setIsWorkspaceModalOpen(true)
+                  }
+                }}
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+                  activeWorkspace
+                    ? 'bg-fuchsia-600 text-white shadow-2xs'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                <HeartHandshake className="h-3 w-3" />
+                <span>
+                  {activeWorkspace ? activeWorkspace.name : 'Ruang Bersama'}
+                </span>
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsWorkspaceModalOpen(true)}
+              className="text-[11px] font-semibold text-fuchsia-600 hover:underline dark:text-fuchsia-400"
+            >
+              Kelola
+            </button>
+          </div>
         </header>
 
         {/* Main Scrollable Content */}
         <main className="mx-auto w-full max-w-6xl flex-1 px-4 pt-5 pb-24 md:px-8 md:py-8">
+          {/* Banner Indikator Ruang Bersama */}
+          {activeWorkspace && (
+            <div className="mb-4 flex items-center justify-between gap-2 rounded-2xl border border-fuchsia-200/80 bg-fuchsia-50/70 px-4 py-2.5 text-xs dark:border-fuchsia-500/30 dark:bg-fuchsia-500/10">
+              <div className="flex items-center gap-2 text-fuchsia-800 dark:text-fuchsia-300">
+                <HeartHandshake className="h-4 w-4 shrink-0" />
+                <span>
+                  Mode Ruang Bersama:{' '}
+                  <strong className="font-bold">{activeWorkspace.name}</strong>
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsWorkspaceModalOpen(true)}
+                className="shrink-0 text-[11px] font-semibold text-fuchsia-700 hover:underline dark:text-fuchsia-300"
+              >
+                Info &amp; Kode
+              </button>
+            </div>
+          )}
           {/* Desktop / Tablet Page Title */}
           <div className="mb-6 hidden md:flex md:items-center md:justify-between">
             <div>
@@ -556,6 +675,13 @@ export default function DashboardLayout({ session }) {
             setPinConfig(next)
             if (!next.enabled) setIsLocked(false)
           }}
+        />
+
+        {/* Modal Kelola Ruang Bersama */}
+        <WorkspaceModal
+          isOpen={isWorkspaceModalOpen}
+          onClose={() => setIsWorkspaceModalOpen(false)}
+          userId={userId}
         />
 
         {/* Layar Kunci PIN Full-Screen */}

@@ -9,6 +9,11 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
+import {
+  applyWorkspaceScope,
+  getWorkspaceFields,
+  useWorkspace,
+} from '../context/WorkspaceContext'
 import { formatRupiah, parseTransferDescription } from '../lib/format'
 import { supabase } from '../lib/supabase'
 
@@ -22,6 +27,7 @@ const ASSET_CATEGORIES = [
 ]
 
 export default function NetWorthSection({ userId, hideBalances = false }) {
+  const { activeWorkspace } = useWorkspace()
   const [assets, setAssets] = useState([])
   const [totalCash, setTotalCash] = useState(0)
   const [totalUnpaidDebt, setTotalUnpaidDebt] = useState(0)
@@ -49,21 +55,34 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
     setErrorMessage('')
     try {
       const [assetsRes, walletsRes, txRes, debtsRes] = await Promise.all([
-        supabase
-          .from('assets')
-          .select('*')
-          .order('current_value', { ascending: false }),
-        supabase
-          .from('wallets')
-          .select('id, initial_balance, is_archived'),
-        supabase
-          .from('transactions')
-          .select('type, amount, wallet_id, description'),
-        supabase
-          .from('debts')
-          .select('amount, type, status')
-          .eq('type', 'hutang')
-          .neq('status', 'paid'),
+        applyWorkspaceScope(
+          supabase.from('assets').select('*'),
+          userId,
+          activeWorkspace,
+        ).order('current_value', { ascending: false }),
+        applyWorkspaceScope(
+          supabase
+            .from('wallets')
+            .select('id, initial_balance, is_archived'),
+          userId,
+          activeWorkspace,
+        ),
+        applyWorkspaceScope(
+          supabase
+            .from('transactions')
+            .select('type, amount, wallet_id, description'),
+          userId,
+          activeWorkspace,
+        ),
+        applyWorkspaceScope(
+          supabase
+            .from('debts')
+            .select('amount, type, status')
+            .eq('type', 'hutang')
+            .neq('status', 'paid'),
+          userId,
+          activeWorkspace,
+        ),
       ])
 
       if (assetsRes.error) throw assetsRes.error
@@ -113,7 +132,7 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
     } finally {
       setIsLoading(false)
     }
-  }, [userId])
+  }, [userId, activeWorkspace])
 
   useEffect(() => {
     fetchNetWorthData()
@@ -168,7 +187,11 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
       } else {
         const { error } = await supabase
           .from('assets')
-          .insert({ ...payload, user_id: userId })
+          .insert({
+            ...payload,
+            user_id: userId,
+            ...getWorkspaceFields(activeWorkspace),
+          })
         if (error) throw error
       }
       setIsModalOpen(false)

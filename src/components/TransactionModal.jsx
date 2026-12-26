@@ -21,6 +21,11 @@ import {
   getCurrentMonthRange,
   getTodayDateString,
 } from '../lib/format'
+import {
+  applyWorkspaceScope,
+  getWorkspaceFields,
+  useWorkspace,
+} from '../context/WorkspaceContext'
 import { supabase } from '../lib/supabase'
 
 export default function TransactionModal({
@@ -32,6 +37,7 @@ export default function TransactionModal({
   onSaved,
   onBudgetAlert,
 }) {
+  const { activeWorkspace } = useWorkspace()
   const [wallets, setWallets] = useState(externalWallets || [])
   const [categories, setCategories] = useState(externalCategories || [])
   const [isLoadingMeta, setIsLoadingMeta] = useState(false)
@@ -103,10 +109,11 @@ export default function TransactionModal({
     let active = true
     setIsLoadingMeta(true)
     Promise.all([
-      supabase
-        .from('wallets')
-        .select('id, name, is_archived')
-        .order('created_at', { ascending: true }),
+      applyWorkspaceScope(
+        supabase.from('wallets').select('id, name, is_archived'),
+        userId,
+        activeWorkspace,
+      ).order('created_at', { ascending: true }),
       supabase
         .from('categories')
         .select('id, name, type')
@@ -403,6 +410,7 @@ export default function TransactionModal({
         amount: Number(item.amount),
         transaction_date: item.transaction_date,
         description: item.notes || null,
+        ...getWorkspaceFields(activeWorkspace, true),
       }))
 
       const { error } = await supabase.from('transactions').insert(payloads)
@@ -557,6 +565,7 @@ export default function TransactionModal({
                 txDescription,
               ),
               receipt_url: receiptUrl,
+              ...getWorkspaceFields(activeWorkspace, true),
             }
           : {
               user_id: userId,
@@ -567,6 +576,7 @@ export default function TransactionModal({
               transaction_date: txDate || getTodayDateString(),
               description: txDescription.trim() || null,
               receipt_url: receiptUrl,
+              ...getWorkspaceFields(activeWorkspace, true),
             }
 
       const { error } = await supabase.from('transactions').insert(payload)
@@ -588,6 +598,7 @@ export default function TransactionModal({
             amount: Number(f.amount),
             description: `Patungan: ${baseDesc}`,
             status: 'unpaid',
+            ...getWorkspaceFields(activeWorkspace),
           }))
           const { error: debtErr } = await supabase
             .from('debts')

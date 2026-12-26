@@ -21,6 +21,11 @@ import {
   getCurrentMonthRange,
   getTodayDateString,
 } from '../lib/format'
+import {
+  applyWorkspaceScope,
+  getWorkspaceFields,
+  useWorkspace,
+} from '../context/WorkspaceContext'
 import { supabase } from '../lib/supabase'
 import CalculatorSection from './CalculatorSection'
 import NetWorthSection from './NetWorthSection'
@@ -40,6 +45,7 @@ export default function PlanningTab({
   hideBalances = false,
   onFinanceChanged,
 }) {
+  const { activeWorkspace } = useWorkspace()
   const [subTab, setSubTab] = useState('anggaran')
   const [isLoading, setIsLoading] = useState(true)
   const [errorMessage, setErrorMessage] = useState('')
@@ -133,37 +139,47 @@ export default function PlanningTab({
         debtsRes,
         billsRes,
       ] = await Promise.all([
-        supabase
-          .from('wallets')
-          .select('id, name, is_archived')
-          .order('created_at', { ascending: true }),
+        applyWorkspaceScope(
+          supabase.from('wallets').select('id, name, is_archived'),
+          userId,
+          activeWorkspace,
+        ).order('created_at', { ascending: true }),
         supabase
           .from('categories')
           .select('id, name, type')
           .order('created_at', { ascending: true }),
-        supabase
-          .from('transactions')
-          .select('id, amount, category_id, type, transaction_date')
-          .eq('type', 'expense')
-          .gte('transaction_date', monthRange.start)
-          .lte('transaction_date', monthRange.end),
-        supabase
-          .from('budgets')
-          .select('*')
-          .order('created_at', { ascending: true }),
-        supabase
-          .from('savings_goals')
-          .select('*')
-          .order('created_at', { ascending: false }),
-        supabase
-          .from('debts')
-          .select('*')
+        applyWorkspaceScope(
+          supabase
+            .from('transactions')
+            .select('id, amount, category_id, type, transaction_date')
+            .eq('type', 'expense')
+            .gte('transaction_date', monthRange.start)
+            .lte('transaction_date', monthRange.end),
+          userId,
+          activeWorkspace,
+        ),
+        applyWorkspaceScope(
+          supabase.from('budgets').select('*'),
+          userId,
+          activeWorkspace,
+        ).order('created_at', { ascending: true }),
+        applyWorkspaceScope(
+          supabase.from('savings_goals').select('*'),
+          userId,
+          activeWorkspace,
+        ).order('created_at', { ascending: false }),
+        applyWorkspaceScope(
+          supabase.from('debts').select('*'),
+          userId,
+          activeWorkspace,
+        )
           .order('due_date', { ascending: true, nullsFirst: false })
           .order('created_at', { ascending: false }),
-        supabase
-          .from('recurring_bills')
-          .select('*')
-          .order('due_day', { ascending: true }),
+        applyWorkspaceScope(
+          supabase.from('recurring_bills').select('*'),
+          userId,
+          activeWorkspace,
+        ).order('due_day', { ascending: true }),
       ])
 
       if (walletsRes.error) throw walletsRes.error
@@ -188,7 +204,7 @@ export default function PlanningTab({
     } finally {
       setIsLoading(false)
     }
-  }, [userId, monthRange.start, monthRange.end])
+  }, [userId, activeWorkspace, monthRange.start, monthRange.end])
 
   useEffect(() => {
     fetchPlanningData()
@@ -273,6 +289,7 @@ export default function PlanningTab({
           user_id: userId,
           category: trimmedCat,
           monthly_limit: numericLimit,
+          ...getWorkspaceFields(activeWorkspace),
         })
         if (error) throw error
       }
@@ -347,7 +364,11 @@ export default function PlanningTab({
       } else {
         const { error } = await supabase
           .from('savings_goals')
-          .insert({ ...payload, user_id: userId })
+          .insert({
+            ...payload,
+            user_id: userId,
+            ...getWorkspaceFields(activeWorkspace),
+          })
         if (error) throw error
       }
       setIsGoalModalOpen(false)
@@ -415,6 +436,7 @@ export default function PlanningTab({
           amount: addAmt,
           transaction_date: getTodayDateString(),
           description: `Isi Tabungan: ${topUpGoal.name}`,
+          ...getWorkspaceFields(activeWorkspace, true),
         })
         if (txErr) throw txErr
         onFinanceChanged?.()
@@ -461,6 +483,7 @@ export default function PlanningTab({
         description: debtDescription.trim() || null,
         due_date: debtDueDate || null,
         status: 'unpaid',
+        ...getWorkspaceFields(activeWorkspace),
       })
       if (error) throw error
       setIsDebtModalOpen(false)
@@ -612,7 +635,11 @@ export default function PlanningTab({
       } else {
         const { error } = await supabase
           .from('recurring_bills')
-          .insert({ ...payload, user_id: userId })
+          .insert({
+            ...payload,
+            user_id: userId,
+            ...getWorkspaceFields(activeWorkspace),
+          })
         if (error) throw error
       }
       setIsBillModalOpen(false)

@@ -31,6 +31,11 @@ import {
   getTodayDateString,
   parseTransferDescription,
 } from '../lib/format'
+import {
+  applyWorkspaceScope,
+  getWorkspaceFields,
+  useWorkspace,
+} from '../context/WorkspaceContext'
 import { generateMonthlyPdfReport } from '../lib/pdfReport'
 import { supabase } from '../lib/supabase'
 import TransactionModal from './TransactionModal'
@@ -63,6 +68,7 @@ export default function FinanceTab({
   onToggleHideBalances,
   onBudgetAlert,
 }) {
+  const { activeWorkspace } = useWorkspace()
   const [wallets, setWallets] = useState([])
   const [categories, setCategories] = useState([])
   const [transactions, setTransactions] = useState([])
@@ -168,10 +174,11 @@ export default function FinanceTab({
     try {
       const [walletsRes, categoriesRes, customCatRes, txRes] =
         await Promise.all([
-          supabase
-            .from('wallets')
-            .select('*')
-            .order('created_at', { ascending: true }),
+          applyWorkspaceScope(
+            supabase.from('wallets').select('*'),
+            userId,
+            activeWorkspace,
+          ).order('created_at', { ascending: true }),
           supabase
             .from('categories')
             .select('*')
@@ -180,9 +187,11 @@ export default function FinanceTab({
             .from('custom_categories')
             .select('*')
             .order('created_at', { ascending: true }),
-          supabase
-            .from('transactions')
-            .select('*')
+          applyWorkspaceScope(
+            supabase.from('transactions').select('*'),
+            userId,
+            activeWorkspace,
+          )
             .order('transaction_date', { ascending: false })
             .order('created_at', { ascending: false }),
         ])
@@ -202,7 +211,7 @@ export default function FinanceTab({
     } finally {
       setIsLoading(false)
     }
-  }, [userId])
+  }, [userId, activeWorkspace])
 
   useEffect(() => {
     fetchFinanceData()
@@ -352,6 +361,7 @@ export default function FinanceTab({
           DEFAULT_WALLETS.map((w) => ({
             ...w,
             user_id: userId,
+            ...getWorkspaceFields(activeWorkspace),
           })),
         )
         if (walletErr) throw walletErr
@@ -548,6 +558,7 @@ export default function FinanceTab({
           user_id: userId,
           name: trimmedName,
           initial_balance: numericInitial,
+          ...getWorkspaceFields(activeWorkspace),
         })
         if (error) throw error
       }
@@ -700,6 +711,7 @@ export default function FinanceTab({
         amount: Number(preset.amount),
         transaction_date: getTodayDateString(),
         description: preset.label,
+        ...getWorkspaceFields(activeWorkspace, true),
       })
       if (error) throw error
 
@@ -1149,6 +1161,9 @@ export default function FinanceTab({
                       <p className="mt-0.5 text-[11px] text-slate-400">
                         {formatShortDate(tx.transaction_date)}
                         {!isTransfer ? ` • ${wallet?.name || 'Dompet'}` : ''}
+                        {activeWorkspace && tx.created_by_name
+                          ? ` • oleh ${tx.created_by_name}`
+                          : ''}
                       </p>
                     </div>
                   </div>

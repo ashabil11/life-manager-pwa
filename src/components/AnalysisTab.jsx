@@ -32,6 +32,10 @@ import {
   getDaysRemaining,
   parseTransferDescription,
 } from '../lib/format'
+import {
+  applyWorkspaceScope,
+  useWorkspace,
+} from '../context/WorkspaceContext'
 import { generateMonthlyPdfReport } from '../lib/pdfReport'
 import { supabase } from '../lib/supabase'
 import SpendingHeatmap from './SpendingHeatmap'
@@ -94,6 +98,7 @@ function formatCompactRupiah(value) {
 }
 
 export default function AnalysisTab({ userId, refreshKey = 0 }) {
+  const { activeWorkspace } = useWorkspace()
   const now = new Date()
   const [selectedYear, setSelectedYear] = useState(now.getFullYear())
   const [selectedMonth, setSelectedMonth] = useState(now.getMonth())
@@ -153,16 +158,24 @@ export default function AnalysisTab({ userId, refreshKey = 0 }) {
     try {
       const [txRes, prevTxRes, catRes, agendaRes, logsRes, schedRes] =
         await Promise.all([
-          supabase
-            .from('transactions')
-            .select('id, type, amount, category_id, transaction_date, description')
-            .gte('transaction_date', monthMeta.startDate)
-            .lte('transaction_date', monthMeta.endDate),
-          supabase
-            .from('transactions')
-            .select('id, type, amount, category_id')
-            .gte('transaction_date', prevMonthMeta.startDate)
-            .lte('transaction_date', prevMonthMeta.endDate),
+          applyWorkspaceScope(
+            supabase
+              .from('transactions')
+              .select('id, type, amount, category_id, transaction_date, description')
+              .gte('transaction_date', monthMeta.startDate)
+              .lte('transaction_date', monthMeta.endDate),
+            userId,
+            activeWorkspace,
+          ),
+          applyWorkspaceScope(
+            supabase
+              .from('transactions')
+              .select('id, type, amount, category_id')
+              .gte('transaction_date', prevMonthMeta.startDate)
+              .lte('transaction_date', prevMonthMeta.endDate),
+            userId,
+            activeWorkspace,
+          ),
           supabase.from('categories').select('id, name, type'),
           supabase
             .from('agendas')
@@ -200,7 +213,7 @@ export default function AnalysisTab({ userId, refreshKey = 0 }) {
     } finally {
       setIsLoading(false)
     }
-  }, [userId, monthMeta, prevMonthMeta])
+  }, [userId, activeWorkspace, monthMeta, prevMonthMeta])
 
   useEffect(() => {
     fetchAnalysisData()

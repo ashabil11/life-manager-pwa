@@ -27,6 +27,11 @@ import {
   getTodayDateString,
   parseTransferDescription,
 } from '../lib/format'
+import {
+  applyWorkspaceScope,
+  getWorkspaceFields,
+  useWorkspace,
+} from '../context/WorkspaceContext'
 import { supabase } from '../lib/supabase'
 
 export default function HomeTab({
@@ -37,6 +42,7 @@ export default function HomeTab({
   onNavigateTab,
   onFinanceChanged,
 }) {
+  const { activeWorkspace } = useWorkspace()
   const [wallets, setWallets] = useState([])
   const [categories, setCategories] = useState([])
   const [transactions, setTransactions] = useState([])
@@ -93,17 +99,24 @@ export default function HomeTab({
         habitsRes,
         habitLogsRes,
       ] = await Promise.all([
-        supabase
-          .from('wallets')
-          .select('id, name, initial_balance, is_archived')
-          .order('created_at', { ascending: true }),
+        applyWorkspaceScope(
+          supabase
+            .from('wallets')
+            .select('id, name, initial_balance, is_archived'),
+          userId,
+          activeWorkspace,
+        ).order('created_at', { ascending: true }),
         supabase
           .from('categories')
           .select('id, name, type')
           .order('created_at', { ascending: true }),
-        supabase
-          .from('transactions')
-          .select('id, type, amount, wallet_id, transaction_date, description'),
+        applyWorkspaceScope(
+          supabase
+            .from('transactions')
+            .select('id, type, amount, wallet_id, transaction_date, description'),
+          userId,
+          activeWorkspace,
+        ),
         supabase
           .from('agendas')
           .select('*')
@@ -115,15 +128,16 @@ export default function HomeTab({
           .select('*')
           .order('next_service_date', { ascending: true })
           .limit(3),
-        supabase
-          .from('debts')
-          .select('*')
-          .neq('status', 'paid')
-          .order('due_date', { ascending: true, nullsFirst: false }),
-        supabase
-          .from('recurring_bills')
-          .select('*')
-          .order('due_day', { ascending: true }),
+        applyWorkspaceScope(
+          supabase.from('debts').select('*').neq('status', 'paid'),
+          userId,
+          activeWorkspace,
+        ).order('due_date', { ascending: true, nullsFirst: false }),
+        applyWorkspaceScope(
+          supabase.from('recurring_bills').select('*'),
+          userId,
+          activeWorkspace,
+        ).order('due_day', { ascending: true }),
         supabase.from('habits').select('id'),
         supabase
           .from('habit_logs')
@@ -191,7 +205,7 @@ export default function HomeTab({
     } finally {
       setIsLoading(false)
     }
-  }, [userId, todayStr, currentMonthKey, todayDayOfMonth])
+  }, [userId, activeWorkspace, todayStr, currentMonthKey, todayDayOfMonth])
 
   useEffect(() => {
     fetchHomeData()
@@ -423,6 +437,7 @@ export default function HomeTab({
         amount: Number(item.amount),
         transaction_date: item.transaction_date,
         description: item.notes || null,
+        ...getWorkspaceFields(activeWorkspace, true),
       }))
       const { error } = await supabase.from('transactions').insert(payloads)
       if (error) throw error

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import DashboardLayout from './components/DashboardLayout'
 import LoginPage from './components/LoginPage'
+import { WorkspaceProvider } from './context/WorkspaceContext'
 import { isSupabaseConfigured, supabase } from './lib/supabase'
 
 export default function App() {
@@ -60,5 +61,11 @@ export default function App() {
     )
   }
 
-  return session ? <DashboardLayout session={session} /> : <LoginPage />
+  return session ? (
+    <WorkspaceProvider userId={session.user.id}>
+      <DashboardLayout session={session} />
+    </WorkspaceProvider>
+  ) : (
+    <LoginPage />
+  )
 }
