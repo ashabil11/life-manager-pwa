@@ -399,97 +399,100 @@ export default function FinanceTab({ userId }) {
         </section>
       )}
 
-      {/* Kartu Total Saldo Keseluruhan */}
-      <section className="rounded-2xl bg-slate-900 p-5 text-white shadow-sm">
-        <p className="text-xs font-medium text-slate-300">
-          Total Saldo Keseluruhan
-        </p>
-        <p className="mt-1 text-2xl font-bold tracking-tight">
-          {formatRupiah(totalBalance)}
-        </p>
+      {/* Ringkasan Saldo & Dompet (Berdampingan di Tablet/Laptop) */}
+      <div className="grid grid-cols-1 items-start gap-4 md:grid-cols-2 lg:grid-cols-3">
+        {/* Kartu Total Saldo Keseluruhan */}
+        <section className="rounded-2xl bg-slate-900 p-5 text-white shadow-sm">
+          <p className="text-xs font-medium text-slate-300">
+            Total Saldo Keseluruhan
+          </p>
+          <p className="mt-1 text-2xl font-bold tracking-tight">
+            {formatRupiah(totalBalance)}
+          </p>
 
-        <div className="mt-4 grid grid-cols-2 gap-2.5 border-t border-slate-800 pt-3.5">
-          <div className="rounded-xl bg-slate-800/70 px-3 py-2.5">
-            <div className="flex items-center gap-1.5 text-[11px] text-emerald-300">
-              <ArrowDownLeft className="h-3.5 w-3.5" />
-              <span>Pemasukan</span>
+          <div className="mt-4 grid grid-cols-2 gap-2.5 border-t border-slate-800 pt-3.5">
+            <div className="rounded-xl bg-slate-800/70 px-3 py-2.5">
+              <div className="flex items-center gap-1.5 text-[11px] text-emerald-300">
+                <ArrowDownLeft className="h-3.5 w-3.5" />
+                <span>Pemasukan</span>
+              </div>
+              <p className="mt-1 truncate text-sm font-semibold text-white">
+                {formatRupiah(monthlySummary.income)}
+              </p>
             </div>
-            <p className="mt-1 truncate text-sm font-semibold text-white">
-              {formatRupiah(monthlySummary.income)}
-            </p>
-          </div>
-          <div className="rounded-xl bg-slate-800/70 px-3 py-2.5">
-            <div className="flex items-center gap-1.5 text-[11px] text-rose-300">
-              <ArrowUpRight className="h-3.5 w-3.5" />
-              <span>Pengeluaran</span>
+            <div className="rounded-xl bg-slate-800/70 px-3 py-2.5">
+              <div className="flex items-center gap-1.5 text-[11px] text-rose-300">
+                <ArrowUpRight className="h-3.5 w-3.5" />
+                <span>Pengeluaran</span>
+              </div>
+              <p className="mt-1 truncate text-sm font-semibold text-white">
+                {formatRupiah(monthlySummary.expense)}
+              </p>
             </div>
-            <p className="mt-1 truncate text-sm font-semibold text-white">
-              {formatRupiah(monthlySummary.expense)}
-            </p>
           </div>
-        </div>
-        <p className="mt-2.5 text-[11px] text-slate-400">
-          Ringkasan arus kas bulan {monthRange.label}
-        </p>
-      </section>
+          <p className="mt-2.5 text-[11px] text-slate-400">
+            Ringkasan arus kas bulan {monthRange.label}
+          </p>
+        </section>
 
-      {/* Kartu Saldo Per Dompet */}
-      <section className="space-y-2.5">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-bold text-slate-900">Dompet Saya</h2>
-          <button
-            id="add-wallet-button"
-            type="button"
-            onClick={openAddWalletModal}
-            className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-700 transition hover:bg-slate-200/70"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>Dompet</span>
-          </button>
-        </div>
-
-        {wallets.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-slate-200 bg-white px-4 py-6 text-center text-xs text-slate-400">
-            Belum ada dompet. Klik tombol di atas untuk menambahkan dompet.
+        {/* Kartu Saldo Per Dompet */}
+        <section className="space-y-2.5 lg:col-span-2">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-bold text-slate-900">Dompet Saya</h2>
+            <button
+              id="add-wallet-button"
+              type="button"
+              onClick={openAddWalletModal}
+              className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-700 transition hover:bg-slate-200/70"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Dompet</span>
+            </button>
           </div>
-        ) : (
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-            {wallets.map((wallet) => {
-              const currentBalance =
-                walletBalances.get(wallet.id) ??
-                (Number(wallet.initial_balance) || 0)
-              return (
-                <div
-                  key={wallet.id}
-                  className="flex items-center justify-between rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-2xs"
-                >
-                  <div className="flex min-w-0 items-center gap-3">
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700">
-                      <Wallet className="h-4 w-4" />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="truncate text-xs font-medium text-slate-500">
-                        {wallet.name}
-                      </p>
-                      <p className="truncate text-sm font-bold text-slate-900">
-                        {formatRupiah(currentBalance)}
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => openEditWalletModal(wallet)}
-                    aria-label={`Edit dompet ${wallet.name}`}
-                    className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+
+          {wallets.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-200 bg-white px-4 py-6 text-center text-xs text-slate-400">
+              Belum ada dompet. Klik tombol di atas untuk menambahkan dompet.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              {wallets.map((wallet) => {
+                const currentBalance =
+                  walletBalances.get(wallet.id) ??
+                  (Number(wallet.initial_balance) || 0)
+                return (
+                  <div
+                    key={wallet.id}
+                    className="flex items-center justify-between rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-2xs"
                   >
-                    <Edit3 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              )
-            })}
-          </div>
-        )}
-      </section>
+                    <div className="flex min-w-0 items-center gap-3">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700">
+                        <Wallet className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-medium text-slate-500">
+                          {wallet.name}
+                        </p>
+                        <p className="truncate text-sm font-bold text-slate-900">
+                          {formatRupiah(currentBalance)}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openEditWalletModal(wallet)}
+                      aria-label={`Edit dompet ${wallet.name}`}
+                      className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </section>
+      </div>
 
       {/* Daftar Transaksi Bulan Berjalan */}
       <section className="space-y-2.5">
@@ -597,7 +600,7 @@ export default function FinanceTab({ userId }) {
           aria-modal="true"
           aria-labelledby="tx-modal-title"
         >
-          <div className="w-full max-w-md rounded-t-3xl bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom">
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <h3 id="tx-modal-title" className="text-base font-bold text-slate-900">
                 Catat Transaksi
@@ -745,7 +748,7 @@ export default function FinanceTab({ userId }) {
           aria-modal="true"
           aria-labelledby="wallet-modal-title"
         >
-          <div className="w-full max-w-md rounded-t-3xl bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom">
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom">
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
               <h3
                 id="wallet-modal-title"

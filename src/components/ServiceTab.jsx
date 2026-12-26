@@ -334,7 +334,7 @@ export default function ServiceTab({ userId }) {
             menambahkan.
           </div>
         ) : (
-          <div className="space-y-2.5">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {schedules.map((schedule) => {
               const daysRemaining = getDaysRemaining(schedule.next_service_date)
               const isOverdue = daysRemaining !== null && daysRemaining < 0
@@ -469,7 +469,7 @@ export default function ServiceTab({ userId }) {
             Belum ada riwayat servis yang tercatat.
           </div>
         ) : (
-          <div className="space-y-2">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {logs.map((log) => {
               const relatedSchedule = scheduleMap.get(log.schedule_id)
               return (

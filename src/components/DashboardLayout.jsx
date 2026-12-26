@@ -15,7 +15,6 @@ import {
 import {
   disableNotifications,
   enableNotifications,
-  getNotificationDiagnostics,
   getNotificationStatus,
   isOneSignalConfigured,
 } from '../lib/onesignal'
@@ -51,6 +50,7 @@ export default function DashboardLayout({ session }) {
   const currentTab =
     NAV_TABS.find((tab) => tab.id === activeTab) ?? NAV_TABS[0]
   const userId = session?.user?.id
+  const userEmail = session?.user?.email ?? ''
 
   const refreshNotificationStatus = useCallback(async () => {
     if (!isOneSignalConfigured) return
@@ -120,10 +120,113 @@ export default function DashboardLayout({ session }) {
   }
 
   return (
-    <div className="min-h-dvh w-full bg-slate-100">
-      <div className="mx-auto flex min-h-dvh w-full max-w-md flex-col bg-slate-50 sm:border-x sm:border-slate-200/80 sm:shadow-sm">
-        {/* Top Sticky Header */}
-        <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/95 backdrop-blur-md safe-area-top">
+    <div className="min-h-dvh w-full bg-slate-50">
+      {/* Sidebar Tetap untuk Tablet & Laptop (>= md / 768px) */}
+      <aside
+        aria-label="Navigasi Sidebar"
+        className="hidden md:fixed md:inset-y-0 md:left-0 md:z-30 md:flex md:w-60 md:flex-col md:border-r md:border-slate-200/80 md:bg-white"
+      >
+        {/* Brand */}
+        <div className="flex items-center gap-3 border-b border-slate-100 px-5 py-5">
+          <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-900 shadow-xs">
+            <span className="text-base font-bold tracking-tight text-white">
+              L
+            </span>
+            <span
+              className="absolute top-2 right-2 h-1.5 w-1.5 rounded-full bg-emerald-500"
+              aria-hidden="true"
+            />
+          </div>
+          <div className="min-w-0">
+            <p className="truncate text-sm font-bold tracking-tight text-slate-900">
+              My Life Manager
+            </p>
+            {userEmail && (
+              <p className="truncate text-[11px] text-slate-400">{userEmail}</p>
+            )}
+          </div>
+        </div>
+
+        {/* Menu Navigasi */}
+        <nav className="flex-1 space-y-1 px-3 py-4">
+          {NAV_TABS.map((tab) => {
+            const Icon = tab.icon
+            const isActive = activeTab === tab.id
+            return (
+              <button
+                key={tab.id}
+                id={`sidebar-tab-${tab.id}`}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                aria-current={isActive ? 'page' : undefined}
+                className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm transition ${
+                  isActive
+                    ? 'bg-slate-900 font-semibold text-white shadow-2xs'
+                    : 'font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                }`}
+              >
+                <Icon
+                  className="h-4 w-4 shrink-0"
+                  strokeWidth={isActive ? 2.25 : 2}
+                />
+                <span>{tab.label}</span>
+              </button>
+            )
+          })}
+        </nav>
+
+        {/* Footer Sidebar: Notifikasi & Logout */}
+        <div className="space-y-2 border-t border-slate-100 p-3">
+          <button
+            id="sidebar-notification-button"
+            type="button"
+            onClick={handleOpenNotifModal}
+            className={`flex w-full items-center justify-between rounded-xl border px-3.5 py-2.5 text-xs font-semibold transition ${
+              notifState.optedIn
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100/70'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <span className="flex items-center gap-2.5">
+              {notifState.optedIn ? (
+                <Bell className="h-4 w-4" />
+              ) : (
+                <BellOff className="h-4 w-4 text-slate-500" />
+              )}
+              <span>Notifikasi</span>
+            </span>
+            <span
+              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                notifState.optedIn
+                  ? 'bg-emerald-200/70 text-emerald-800'
+                  : 'bg-slate-100 text-slate-500'
+              }`}
+            >
+              {notifState.optedIn ? 'Aktif' : 'Off'}
+            </span>
+          </button>
+
+          <button
+            id="sidebar-logout-button"
+            type="button"
+            onClick={handleLogout}
+            disabled={isLoggingOut}
+            className="flex w-full items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {isLoggingOut ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <LogOut className="h-4 w-4 text-slate-500" />
+            )}
+            <span>{isLoggingOut ? 'Keluar...' : 'Logout'}</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Wrapper Area Konten Utama */}
+      <div className="flex min-h-dvh flex-col md:pl-60">
+        {/* Top Sticky Header (khusus Mobile < md) */}
+        <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/95 backdrop-blur-md safe-area-top md:hidden">
           <div className="flex items-center justify-between gap-2 px-4 py-3.5">
             <div className="min-w-0">
               <p className="text-[11px] font-medium tracking-wide text-slate-400 uppercase">
@@ -179,7 +282,19 @@ export default function DashboardLayout({ session }) {
         </header>
 
         {/* Main Scrollable Content */}
-        <main className="flex-1 px-4 pt-5 pb-24">
+        <main className="mx-auto w-full max-w-6xl flex-1 px-4 pt-5 pb-24 md:px-8 md:py-8">
+          {/* Desktop / Tablet Page Title */}
+          <div className="mb-6 hidden md:flex md:items-center md:justify-between">
+            <div>
+              <p className="text-xs font-medium tracking-wide text-slate-400 uppercase">
+                My Life Manager
+              </p>
+              <h1 className="mt-0.5 text-2xl font-bold tracking-tight text-slate-900">
+                {currentTab.label}
+              </h1>
+            </div>
+          </div>
+
           {logoutError && (
             <div
               role="alert"
@@ -195,12 +310,12 @@ export default function DashboardLayout({ session }) {
           {activeTab === 'analisis' && <AnalysisTab userId={userId} />}
         </main>
 
-        {/* Bottom Navigation Bar */}
+        {/* Bottom Navigation Bar (khusus Mobile < md) */}
         <nav
           aria-label="Navigasi Utama"
-          className="fixed bottom-0 inset-x-0 z-30"
+          className="fixed bottom-0 inset-x-0 z-30 md:hidden"
         >
-          <div className="mx-auto w-full max-w-md border-t border-slate-200/80 bg-white/95 backdrop-blur-md safe-area-bottom">
+          <div className="w-full border-t border-slate-200/80 bg-white/95 backdrop-blur-md safe-area-bottom">
             <ul className="grid grid-cols-4 px-2 pt-2">
               {NAV_TABS.map((tab) => {
                 const Icon = tab.icon
@@ -244,205 +359,149 @@ export default function DashboardLayout({ session }) {
             </ul>
           </div>
         </nav>
+      </div>
 
-        {/* Modal Pengaturan Notifikasi */}
-        {isNotifModalOpen && (
-          <div
-            className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 backdrop-blur-xs sm:items-center sm:p-4"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="notif-modal-title"
-          >
-            <div className="w-full max-w-md rounded-t-3xl bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                <div className="flex items-center gap-2">
-                  <Bell className="h-4 w-4 text-slate-700" />
-                  <h2
-                    id="notif-modal-title"
-                    className="text-base font-bold text-slate-900"
-                  >
-                    Pengaturan Notifikasi
-                  </h2>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsNotifModalOpen(false)}
-                  aria-label="Tutup pengaturan notifikasi"
-                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+      {/* Modal Pengaturan Notifikasi */}
+      {isNotifModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 backdrop-blur-xs sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="notif-modal-title"
+        >
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <Bell className="h-4 w-4 text-slate-700" />
+                <h2
+                  id="notif-modal-title"
+                  className="text-base font-bold text-slate-900"
                 >
-                  <X className="h-4 w-4" />
-                </button>
+                  Pengaturan Notifikasi
+                </h2>
               </div>
+              <button
+                type="button"
+                onClick={() => setIsNotifModalOpen(false)}
+                aria-label="Tutup pengaturan notifikasi"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
 
-              <div className="mt-4 space-y-3.5">
-                {!isOneSignalConfigured ? (
-                  <div className="flex items-start gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-xs leading-relaxed text-amber-800">
-                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-                    <div>
-                      <p className="font-semibold text-amber-900">
-                        OneSignal App ID belum diatur
-                      </p>
-                      <p className="mt-0.5">
-                        Tambahkan{' '}
-                        <code className="font-mono">VITE_ONESIGNAL_APP_ID</code>{' '}
-                        di environment variables (lokal maupun Vercel) untuk
-                        mengaktifkan push notification.
-                      </p>
-                    </div>
+            <div className="mt-4 space-y-3.5">
+              {!isOneSignalConfigured ? (
+                <div className="flex items-start gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-xs leading-relaxed text-amber-800">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                  <div>
+                    <p className="font-semibold text-amber-900">
+                      OneSignal App ID belum diatur
+                    </p>
+                    <p className="mt-0.5">
+                      Tambahkan{' '}
+                      <code className="font-mono">VITE_ONESIGNAL_APP_ID</code>{' '}
+                      di environment variables (lokal maupun Vercel) untuk
+                      mengaktifkan push notification.
+                    </p>
                   </div>
-                ) : (
-                  <>
-                    {/* Status Saat Ini */}
-                    <div className="flex items-center justify-between rounded-2xl bg-slate-50 px-4 py-3.5">
-                      <div>
-                        <p className="text-[11px] font-medium text-slate-400">
-                          Status Notifikasi
-                        </p>
-                        <p className="mt-0.5 text-sm font-bold text-slate-900">
-                          {notifState.optedIn ? 'Aktif' : 'Belum Aktif'}
-                        </p>
-                      </div>
-                      <span
-                        className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
-                          notifState.optedIn
-                            ? 'bg-emerald-100 text-emerald-700'
-                            : 'bg-slate-200 text-slate-600'
-                        }`}
-                      >
-                        <span
-                          className={`h-1.5 w-1.5 rounded-full ${
-                            notifState.optedIn
-                              ? 'bg-emerald-500'
-                              : 'bg-slate-400'
-                          }`}
-                        />
+                </div>
+              ) : (
+                <>
+                  {/* Status Saat Ini */}
+                  <div className="flex items-center justify-between rounded-2xl bg-slate-50 px-4 py-3.5">
+                    <div>
+                      <p className="text-[11px] font-medium text-slate-400">
+                        Status Notifikasi
+                      </p>
+                      <p className="mt-0.5 text-sm font-bold text-slate-900">
                         {notifState.optedIn ? 'Aktif' : 'Belum Aktif'}
-                      </span>
+                      </p>
                     </div>
-
-                    {!notifState.supported && (
-                      <div className="rounded-2xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-xs text-amber-800">
-                        Browser atau perangkat ini belum mendukung Push
-                        Notification secara langsung.
-                      </div>
-                    )}
-
-                    {notifError && (
-                      <div
-                        role="alert"
-                        className="flex items-start gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-xs text-rose-700"
-                      >
-                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
-                        <span>{notifError}</span>
-                      </div>
-                    )}
-
-                    {/* Tombol Aktifkan / Nonaktifkan */}
-                    <button
-                      id="toggle-notification-button"
-                      type="button"
-                      onClick={handleToggleNotification}
-                      disabled={isNotifLoading || !notifState.supported}
-                      className={`flex w-full items-center justify-center gap-2 rounded-xl py-3 text-sm font-semibold transition active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60 ${
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
                         notifState.optedIn
-                          ? 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                          : 'bg-slate-900 text-white hover:bg-slate-800'
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : 'bg-slate-200 text-slate-600'
                       }`}
                     >
-                      {isNotifLoading ? (
-                        <>
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                          <span>Memproses...</span>
-                        </>
-                      ) : notifState.optedIn ? (
-                        <>
-                          <BellOff className="h-4 w-4" />
-                          <span>Nonaktifkan Notifikasi</span>
-                        </>
-                      ) : (
-                        <>
-                          <Bell className="h-4 w-4" />
-                          <span>Aktifkan Notifikasi</span>
-                        </>
-                      )}
-                    </button>
-                  </>
-                )}
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          notifState.optedIn
+                            ? 'bg-emerald-500'
+                            : 'bg-slate-400'
+                        }`}
+                      />
+                      {notifState.optedIn ? 'Aktif' : 'Belum Aktif'}
+                    </span>
+                  </div>
 
-                {/* Catatan khusus iOS / iPadOS */}
-                <div className="flex items-start gap-2.5 rounded-2xl border border-slate-200/80 bg-slate-50 px-3.5 py-3 text-xs leading-relaxed text-slate-600">
-                  <Info className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
-                  <p>
-                    <span className="font-semibold text-slate-700">
-                      Khusus pengguna iOS/iPadOS:
-                    </span>{' '}
-                    Pastikan aplikasi ini sudah ditambahkan ke layar utama
-                    melalui menu Share &rarr;{' '}
-                    <span className="font-semibold">Add to Home Screen</span>{' '}
-                    terlebih dahulu agar push notification dapat berfungsi.
-                  </p>
-                </div>
-
-                {/* Info Diagnosa */}
-                {(() => {
-                  const diag = getNotificationDiagnostics()
-                  const rawErr =
-                    notifError || (diag.rawError !== '-' ? diag.rawError : '-')
-                  return (
-                    <div className="rounded-2xl border border-slate-200/80 bg-slate-50/80 px-3.5 py-3 text-[11px] text-slate-600">
-                      <p className="mb-1.5 font-semibold uppercase tracking-wider text-slate-400">
-                        Info Diagnosa
-                      </p>
-                      <dl className="space-y-1 font-mono">
-                        <div className="flex justify-between gap-2">
-                          <dt className="text-slate-400">App ID:</dt>
-                          <dd className="text-right font-semibold text-slate-700">
-                            {diag.appIdStatus}
-                          </dd>
-                        </div>
-                        <div className="flex justify-between gap-2">
-                          <dt className="text-slate-400">SDK CDN:</dt>
-                          <dd className="text-right font-semibold text-slate-700">
-                            {diag.sdkCdnStatus}
-                          </dd>
-                        </div>
-                        <div className="flex justify-between gap-2">
-                          <dt className="shrink-0 text-slate-400">
-                            Service Worker:
-                          </dt>
-                          <dd className="break-all text-right text-slate-700">
-                            {diag.serviceWorkerUrl}
-                          </dd>
-                        </div>
-                        <div className="flex justify-between gap-2">
-                          <dt className="text-slate-400">Izin Browser:</dt>
-                          <dd className="text-right font-semibold text-slate-700">
-                            {diag.browserPermission}
-                          </dd>
-                        </div>
-                        <div className="flex justify-between gap-2">
-                          <dt className="shrink-0 text-slate-400">
-                            Error Asli:
-                          </dt>
-                          <dd
-                            className={`break-words text-right ${
-                              rawErr !== '-'
-                                ? 'font-semibold text-rose-600'
-                                : 'text-slate-500'
-                            }`}
-                          >
-                            {rawErr}
-                          </dd>
-                        </div>
-                      </dl>
+                  {!notifState.supported && (
+                    <div className="rounded-2xl border border-amber-200 bg-amber-50 px-3.5 py-3 text-xs text-amber-800">
+                      Browser atau perangkat ini belum mendukung Push
+                      Notification secara langsung.
                     </div>
-                  )
-                })()}
+                  )}
+
+                  {notifError && (
+                    <div
+                      role="alert"
+                      className="flex items-start gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-xs text-rose-700"
+                    >
+                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                      <span>{notifError}</span>
+                    </div>
+                  )}
+
+                  {/* Tombol Aktifkan / Nonaktifkan */}
+                  <button
+                    id="toggle-notification-button"
+                    type="button"
+                    onClick={handleToggleNotification}
+                    disabled={isNotifLoading || !notifState.supported}
+                    className={`flex w-full items-center justify-center gap-2 rounded-xl py-3 text-sm font-semibold transition active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60 ${
+                      notifState.optedIn
+                        ? 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        : 'bg-slate-900 text-white hover:bg-slate-800'
+                    }`}
+                  >
+                    {isNotifLoading ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        <span>Memproses...</span>
+                      </>
+                    ) : notifState.optedIn ? (
+                      <>
+                        <BellOff className="h-4 w-4" />
+                        <span>Nonaktifkan Notifikasi</span>
+                      </>
+                    ) : (
+                      <>
+                        <Bell className="h-4 w-4" />
+                        <span>Aktifkan Notifikasi</span>
+                      </>
+                    )}
+                  </button>
+                </>
+              )}
+
+              {/* Catatan khusus iOS / iPadOS */}
+              <div className="flex items-start gap-2.5 rounded-2xl border border-slate-200/80 bg-slate-50 px-3.5 py-3 text-xs leading-relaxed text-slate-600">
+                <Info className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" />
+                <p>
+                  <span className="font-semibold text-slate-700">
+                    Khusus pengguna iOS/iPadOS:
+                  </span>{' '}
+                  Pastikan aplikasi ini sudah ditambahkan ke layar utama melalui
+                  menu Share &rarr;{' '}
+                  <span className="font-semibold">Add to Home Screen</span>{' '}
+                  terlebih dahulu agar push notification dapat berfungsi.
+                </p>
               </div>
             </div>
           </div>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   )
 }

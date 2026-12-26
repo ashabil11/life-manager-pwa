@@ -290,7 +290,7 @@ export default function AgendaTab({ userId }) {
             : 'Belum ada agenda yang diselesaikan.'}
         </div>
       ) : (
-        <div className="space-y-2.5">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           {filteredAgendas.map((agenda) => {
             const isCompleted = agenda.status === 'completed'
             const isOverdue =
@@ -414,7 +414,7 @@ export default function AgendaTab({ userId }) {
           aria-modal="true"
           aria-labelledby="agenda-modal-title"
         >
-          <div className="w-full max-w-md rounded-t-3xl bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom">
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3
                 id="agenda-modal-title"
