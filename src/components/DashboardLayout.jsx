@@ -7,7 +7,10 @@ import {
   Info,
   Loader2,
   LogOut,
+  Moon,
   PieChart,
+  Plus,
+  Sun,
   Wallet,
   Wrench,
   X,
@@ -23,6 +26,7 @@ import AgendaTab from './AgendaTab'
 import AnalysisTab from './AnalysisTab'
 import FinanceTab from './FinanceTab'
 import ServiceTab from './ServiceTab'
+import TransactionModal from './TransactionModal'
 
 const NAV_TABS = [
   { id: 'keuangan', label: 'Keuangan', icon: Wallet },
@@ -35,6 +39,31 @@ export default function DashboardLayout({ session }) {
   const [activeTab, setActiveTab] = useState('keuangan')
   const [isLoggingOut, setIsLoggingOut] = useState(false)
   const [logoutError, setLogoutError] = useState('')
+  const [isQuickAddOpen, setIsQuickAddOpen] = useState(false)
+  const [financeRefreshKey, setFinanceRefreshKey] = useState(0)
+
+  // Dark Mode (persisted in localStorage)
+  const [isDarkMode, setIsDarkMode] = useState(() => {
+    try {
+      return localStorage.getItem('lm_theme') === 'dark'
+    } catch {
+      return false
+    }
+  })
+
+  useEffect(() => {
+    const root = document.documentElement
+    if (isDarkMode) {
+      root.classList.add('dark')
+    } else {
+      root.classList.remove('dark')
+    }
+    try {
+      localStorage.setItem('lm_theme', isDarkMode ? 'dark' : 'light')
+    } catch {
+      // ignore storage errors
+    }
+  }, [isDarkMode])
 
   // State Notifikasi OneSignal
   const [isNotifModalOpen, setIsNotifModalOpen] = useState(false)
@@ -175,8 +204,24 @@ export default function DashboardLayout({ session }) {
           })}
         </nav>
 
-        {/* Footer Sidebar: Notifikasi & Logout */}
+        {/* Footer Sidebar: Dark Mode, Notifikasi & Logout */}
         <div className="space-y-2 border-t border-slate-100 p-3">
+          <button
+            id="sidebar-theme-button"
+            type="button"
+            onClick={() => setIsDarkMode((prev) => !prev)}
+            className="flex w-full items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+          >
+            <span className="flex items-center gap-2.5">
+              {isDarkMode ? (
+                <Sun className="h-4 w-4 text-amber-500" />
+              ) : (
+                <Moon className="h-4 w-4 text-slate-500" />
+              )}
+              <span>{isDarkMode ? 'Mode Terang' : 'Mode Gelap'}</span>
+            </span>
+          </button>
+
           <button
             id="sidebar-notification-button"
             type="button"
@@ -238,6 +283,21 @@ export default function DashboardLayout({ session }) {
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
+              <button
+                id="mobile-theme-button"
+                type="button"
+                onClick={() => setIsDarkMode((prev) => !prev)}
+                aria-label={isDarkMode ? 'Aktifkan Mode Terang' : 'Aktifkan Mode Gelap'}
+                title={isDarkMode ? 'Mode Terang' : 'Mode Gelap'}
+                className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 transition hover:border-slate-300 hover:bg-slate-50 active:scale-[0.98]"
+              >
+                {isDarkMode ? (
+                  <Sun className="h-4 w-4 text-amber-500" />
+                ) : (
+                  <Moon className="h-4 w-4" />
+                )}
+              </button>
+
               <button
                 id="notification-settings-button"
                 type="button"
@@ -304,11 +364,35 @@ export default function DashboardLayout({ session }) {
             </div>
           )}
 
-          {activeTab === 'keuangan' && <FinanceTab userId={userId} />}
+          {activeTab === 'keuangan' && (
+            <FinanceTab userId={userId} refreshKey={financeRefreshKey} />
+          )}
           {activeTab === 'agenda' && <AgendaTab userId={userId} />}
           {activeTab === 'servis' && <ServiceTab userId={userId} />}
-          {activeTab === 'analisis' && <AnalysisTab userId={userId} />}
+          {activeTab === 'analisis' && (
+            <AnalysisTab userId={userId} refreshKey={financeRefreshKey} />
+          )}
         </main>
+
+        {/* Floating Action Button (+) Quick Add Transaksi */}
+        <button
+          id="fab-quick-add"
+          type="button"
+          onClick={() => setIsQuickAddOpen(true)}
+          aria-label="Catat Transaksi Cepat"
+          title="Catat Transaksi Cepat"
+          className="fixed right-4 bottom-20 z-30 flex h-13 w-13 items-center justify-center rounded-full bg-slate-900 text-white shadow-lg transition hover:bg-slate-800 active:scale-95 md:right-8 md:bottom-8 dark:bg-emerald-600 dark:hover:bg-emerald-500"
+        >
+          <Plus className="h-6 w-6" strokeWidth={2.5} />
+        </button>
+
+        {/* Global Quick Add Transaction Modal */}
+        <TransactionModal
+          isOpen={isQuickAddOpen}
+          onClose={() => setIsQuickAddOpen(false)}
+          userId={userId}
+          onSaved={() => setFinanceRefreshKey((k) => k + 1)}
+        />
 
         {/* Bottom Navigation Bar (khusus Mobile < md) */}
         <nav

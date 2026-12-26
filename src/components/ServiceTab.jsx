@@ -193,9 +193,10 @@ export default function ServiceTab({ userId }) {
     setSelectedWalletId(wallets[0]?.id ?? '')
 
     const serviceCat =
-      expenseCategories.find((c) =>
-        c.name.toLowerCase().includes('servis'),
-      ) ?? expenseCategories[0]
+      expenseCategories.find((c) => {
+        const lower = c.name.toLowerCase()
+        return lower.includes('servis') || lower.includes('perawatan')
+      }) ?? expenseCategories[0]
     setSelectedCategoryId(serviceCat?.id ?? '')
   }
 
@@ -759,7 +760,7 @@ export default function ServiceTab({ userId }) {
                     className="mt-0.5 h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
                   />
                   <span>
-                    Sekaligus catat biaya ke Pengeluaran Keuangan
+                    Catat biaya servis ini ke Keuangan?
                     {wallets.length === 0 || expenseCategories.length === 0
                       ? ' (buat dompet & kategori di Tab Keuangan terlebih dahulu)'
                       : ''}

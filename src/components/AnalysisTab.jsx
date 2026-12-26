@@ -88,7 +88,7 @@ function formatCompactRupiah(value) {
   return String(num)
 }
 
-export default function AnalysisTab({ userId }) {
+export default function AnalysisTab({ userId, refreshKey = 0 }) {
   const now = new Date()
   const [selectedYear, setSelectedYear] = useState(now.getFullYear())
   const [selectedMonth, setSelectedMonth] = useState(now.getMonth())
@@ -175,7 +175,7 @@ export default function AnalysisTab({ userId }) {
 
   useEffect(() => {
     fetchAnalysisData()
-  }, [fetchAnalysisData])
+  }, [fetchAnalysisData, refreshKey])
 
   // 1. Ringkasan Keuangan, Kategori Pengeluaran, & Pengeluaran Mingguan
   const financeAnalytics = useMemo(() => {
@@ -197,7 +197,7 @@ export default function AnalysisTab({ userId }) {
       const amount = Number(tx.amount) || 0
       if (tx.type === 'income') {
         totalIncome += amount
-      } else {
+      } else if (tx.type === 'expense') {
         totalExpense += amount
 
         const catName = categoryMap.get(tx.category_id) || 'Lainnya'

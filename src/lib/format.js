@@ -97,3 +97,54 @@ export function computeNextRecurrenceIso(dueAtIso, recurrence) {
   }
   return next.toISOString()
 }
+
+const TRANSFER_PREFIX_REGEX = /^\[TRANSFER_TO:([^\]]+)\]\s*(.*)$/
+
+export function encodeTransferDescription(destWalletId, note = '') {
+  const trimmed = (note || '').trim()
+  return trimmed
+    ? `[TRANSFER_TO:${destWalletId}] ${trimmed}`
+    : `[TRANSFER_TO:${destWalletId}]`
+}
+
+export function parseTransferDescription(description) {
+  if (!description) return { destWalletId: null, note: '' }
+  const match = String(description).match(TRANSFER_PREFIX_REGEX)
+  if (!match) return { destWalletId: null, note: description }
+  return {
+    destWalletId: match[1] || null,
+    note: match[2] || '',
+  }
+}
+
+export function exportTransactionsToCsv(rows, filename = 'laporan-transaksi.csv') {
+  const headers = ['Tanggal', 'Tipe', 'Kategori', 'Dompet', 'Nominal', 'Catatan']
+  const escapeCell = (value) => {
+    const str = String(value ?? '')
+    if (/[",\n\r]/.test(str)) {
+      return `"${str.replace(/"/g, '""')}"`
+    }
+    return str
+  }
+
+  const lines = [
+    headers.map(escapeCell).join(','),
+    ...rows.map((r) =>
+      [r.date, r.type, r.category, r.wallet, r.amount, r.note]
+        .map(escapeCell)
+        .join(','),
+    ),
+  ]
+
+  const csvContent = `\uFEFF${lines.join('\r\n')}`
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.setAttribute('download', filename)
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+  URL.revokeObjectURL(url)
+}
+

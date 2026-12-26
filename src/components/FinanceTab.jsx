@@ -2,22 +2,31 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   AlertCircle,
   ArrowDownLeft,
+  ArrowLeftRight,
   ArrowUpRight,
+  Download,
   Edit3,
+  Eye,
+  EyeOff,
   Loader2,
   Plus,
+  Search,
   Sparkles,
   Trash2,
   Wallet,
   X,
+  Zap,
 } from 'lucide-react'
 import {
+  exportTransactionsToCsv,
   formatRupiah,
   formatShortDate,
   getCurrentMonthRange,
   getTodayDateString,
+  parseTransferDescription,
 } from '../lib/format'
 import { supabase } from '../lib/supabase'
+import TransactionModal from './TransactionModal'
 
 const DEFAULT_WALLETS = [
   { name: 'Cash', initial_balance: 0 },
@@ -35,23 +44,36 @@ const DEFAULT_CATEGORIES = [
   { name: 'Tambahan/Bonus', type: 'income' },
 ]
 
-export default function FinanceTab({ userId }) {
+function getDefaultMonthValue() {
+  const now = new Date()
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`
+}
+
+export default function FinanceTab({ userId, refreshKey = 0 }) {
   const [wallets, setWallets] = useState([])
   const [categories, setCategories] = useState([])
   const [transactions, setTransactions] = useState([])
   const [isLoading, setIsLoading] = useState(true)
   const [errorMessage, setErrorMessage] = useState('')
+  const [toastMessage, setToastMessage] = useState('')
   const [isSeeding, setIsSeeding] = useState(false)
+
+  // Privasi saldo
+  const [hideBalances, setHideBalances] = useState(() => {
+    try {
+      return localStorage.getItem('lm_hide_balance') === 'true'
+    } catch {
+      return false
+    }
+  })
+
+  // Filter & Pencarian
+  const [searchQuery, setSearchQuery] = useState('')
+  const [filterWalletId, setFilterWalletId] = useState('all')
+  const [filterMonth, setFilterMonth] = useState(getDefaultMonthValue)
 
   // Modal tambah transaksi
   const [isTxModalOpen, setIsTxModalOpen] = useState(false)
-  const [txType, setTxType] = useState('expense')
-  const [txAmount, setTxAmount] = useState('')
-  const [txWalletId, setTxWalletId] = useState('')
-  const [txCategoryId, setTxCategoryId] = useState('')
-  const [txDate, setTxDate] = useState(getTodayDateString())
-  const [txDescription, setTxDescription] = useState('')
-  const [isSavingTx, setIsSavingTx] = useState(false)
   const [deletingTxId, setDeletingTxId] = useState(null)
 
   // Modal tambah/edit dompet
@@ -61,7 +83,48 @@ export default function FinanceTab({ userId }) {
   const [walletInitialBalance, setWalletInitialBalance] = useState('0')
   const [isSavingWallet, setIsSavingWallet] = useState(false)
 
+  // Quick Presets (localStorage)
+  const presetStorageKey = `lm_quick_presets_${userId || 'default'}`
+  const [presets, setPresets] = useState(() => {
+    try {
+      const saved = localStorage.getItem(`lm_quick_presets_${userId || 'default'}`)
+      return saved ? JSON.parse(saved) : []
+    } catch {
+      return []
+    }
+  })
+  const [isPresetModalOpen, setIsPresetModalOpen] = useState(false)
+  const [presetLabel, setPresetLabel] = useState('')
+  const [presetAmount, setPresetAmount] = useState('')
+  const [presetWalletId, setPresetWalletId] = useState('')
+  const [presetCategoryId, setPresetCategoryId] = useState('')
+  const [runningPresetId, setRunningPresetId] = useState(null)
+
   const monthRange = useMemo(() => getCurrentMonthRange(), [])
+
+  const toggleHideBalances = () => {
+    setHideBalances((prev) => {
+      const next = !prev
+      try {
+        localStorage.setItem('lm_hide_balance', String(next))
+      } catch {
+        // ignore storage errors
+      }
+      return next
+    })
+  }
+
+  const displayMoney = (amount) =>
+    hideBalances ? 'Rp •••••••' : formatRupiah(amount)
+
+  const savePresets = (nextList) => {
+    setPresets(nextList)
+    try {
+      localStorage.setItem(presetStorageKey, JSON.stringify(nextList))
+    } catch {
+      // ignore storage errors
+    }
+  }
 
   const fetchFinanceData = useCallback(async () => {
     if (!supabase || !userId) return
@@ -101,7 +164,7 @@ export default function FinanceTab({ userId }) {
 
   useEffect(() => {
     fetchFinanceData()
-  }, [fetchFinanceData])
+  }, [fetchFinanceData, refreshKey])
 
   const walletMap = useMemo(() => {
     const map = new Map()
@@ -115,62 +178,127 @@ export default function FinanceTab({ userId }) {
     return map
   }, [categories])
 
-  // Hitung saldo per dompet dan total saldo keseluruhan
-  const { totalBalance, walletBalances, monthlyTransactions, monthlySummary } =
-    useMemo(() => {
-      const balanceByWallet = new Map()
-      wallets.forEach((w) => {
-        balanceByWallet.set(w.id, Number(w.initial_balance) || 0)
-      })
-
-      let totalIncomeAll = 0
-      let totalExpenseAll = 0
-      let monthlyIncome = 0
-      let monthlyExpense = 0
-      const currentMonthList = []
-
-      transactions.forEach((tx) => {
-        const amount = Number(tx.amount) || 0
-        const current = balanceByWallet.get(tx.wallet_id) ?? 0
-        if (tx.type === 'income') {
-          balanceByWallet.set(tx.wallet_id, current + amount)
-          totalIncomeAll += amount
-        } else {
-          balanceByWallet.set(tx.wallet_id, current - amount)
-          totalExpenseAll += amount
-        }
-
-        const dateStr = tx.transaction_date || ''
-        if (dateStr >= monthRange.start && dateStr <= monthRange.end) {
-          currentMonthList.push(tx)
-          if (tx.type === 'income') {
-            monthlyIncome += amount
-          } else {
-            monthlyExpense += amount
-          }
-        }
-      })
-
-      const totalInitial = wallets.reduce(
-        (sum, w) => sum + (Number(w.initial_balance) || 0),
-        0,
-      )
-
-      return {
-        totalBalance: totalInitial + totalIncomeAll - totalExpenseAll,
-        walletBalances: balanceByWallet,
-        monthlyTransactions: currentMonthList,
-        monthlySummary: {
-          income: monthlyIncome,
-          expense: monthlyExpense,
-        },
-      }
-    }, [wallets, transactions, monthRange])
-
-  const filteredCategories = useMemo(
-    () => categories.filter((c) => c.type === txType),
-    [categories, txType],
+  const expenseCategories = useMemo(
+    () => categories.filter((c) => c.type === 'expense'),
+    [categories],
   )
+
+  // Hitung saldo per dompet (termasuk transfer), total saldo keseluruhan, dan ringkasan bulan berjalan
+  const { totalBalance, walletBalances, monthlySummary } = useMemo(() => {
+    const balanceByWallet = new Map()
+    wallets.forEach((w) => {
+      balanceByWallet.set(w.id, Number(w.initial_balance) || 0)
+    })
+
+    let totalIncomeAll = 0
+    let totalExpenseAll = 0
+    let monthlyIncome = 0
+    let monthlyExpense = 0
+
+    transactions.forEach((tx) => {
+      const amount = Number(tx.amount) || 0
+      const dateStr = tx.transaction_date || ''
+      const inCurrentMonth =
+        dateStr >= monthRange.start && dateStr <= monthRange.end
+
+      if (tx.type === 'income') {
+        balanceByWallet.set(
+          tx.wallet_id,
+          (balanceByWallet.get(tx.wallet_id) ?? 0) + amount,
+        )
+        totalIncomeAll += amount
+        if (inCurrentMonth) monthlyIncome += amount
+      } else if (tx.type === 'expense') {
+        balanceByWallet.set(
+          tx.wallet_id,
+          (balanceByWallet.get(tx.wallet_id) ?? 0) - amount,
+        )
+        totalExpenseAll += amount
+        if (inCurrentMonth) monthlyExpense += amount
+      } else if (tx.type === 'transfer') {
+        const { destWalletId } = parseTransferDescription(tx.description)
+        balanceByWallet.set(
+          tx.wallet_id,
+          (balanceByWallet.get(tx.wallet_id) ?? 0) - amount,
+        )
+        if (destWalletId) {
+          balanceByWallet.set(
+            destWalletId,
+            (balanceByWallet.get(destWalletId) ?? 0) + amount,
+          )
+        }
+      }
+    })
+
+    const totalInitial = wallets.reduce(
+      (sum, w) => sum + (Number(w.initial_balance) || 0),
+      0,
+    )
+
+    return {
+      totalBalance: totalInitial + totalIncomeAll - totalExpenseAll,
+      walletBalances: balanceByWallet,
+      monthlySummary: {
+        income: monthlyIncome,
+        expense: monthlyExpense,
+      },
+    }
+  }, [wallets, transactions, monthRange])
+
+  // Filter daftar transaksi berdasarkan bulan, dompet, dan pencarian
+  const filteredTransactions = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase()
+    return transactions.filter((tx) => {
+      const dateStr = tx.transaction_date || ''
+      if (filterMonth && !dateStr.startsWith(filterMonth)) {
+        return false
+      }
+
+      const isTransfer = tx.type === 'transfer'
+      const transferMeta = isTransfer
+        ? parseTransferDescription(tx.description)
+        : null
+
+      if (filterWalletId !== 'all') {
+        const matchesSource = tx.wallet_id === filterWalletId
+        const matchesDest =
+          isTransfer && transferMeta?.destWalletId === filterWalletId
+        if (!matchesSource && !matchesDest) return false
+      }
+
+      if (query) {
+        const categoryName = (
+          categoryMap.get(tx.category_id)?.name || ''
+        ).toLowerCase()
+        const walletNameStr = (
+          walletMap.get(tx.wallet_id)?.name || ''
+        ).toLowerCase()
+        const destWalletName = transferMeta?.destWalletId
+          ? (walletMap.get(transferMeta.destWalletId)?.name || '').toLowerCase()
+          : ''
+        const noteStr = (
+          isTransfer ? transferMeta?.note || '' : tx.description || ''
+        ).toLowerCase()
+
+        const matches =
+          categoryName.includes(query) ||
+          walletNameStr.includes(query) ||
+          destWalletName.includes(query) ||
+          noteStr.includes(query) ||
+          (isTransfer && 'transfer'.includes(query))
+        if (!matches) return false
+      }
+
+      return true
+    })
+  }, [
+    transactions,
+    filterMonth,
+    filterWalletId,
+    searchQuery,
+    categoryMap,
+    walletMap,
+  ])
 
   const handleSeedDefaults = async () => {
     if (!supabase || !userId || isSeeding) return
@@ -205,65 +333,6 @@ export default function FinanceTab({ userId }) {
     }
   }
 
-  const openAddTxModal = () => {
-    const defaultType = 'expense'
-    setTxType(defaultType)
-    setTxAmount('')
-    setTxWalletId(wallets[0]?.id ?? '')
-    const firstCat = categories.find((c) => c.type === defaultType)
-    setTxCategoryId(firstCat?.id ?? '')
-    setTxDate(getTodayDateString())
-    setTxDescription('')
-    setIsTxModalOpen(true)
-  }
-
-  const handleTxTypeChange = (nextType) => {
-    setTxType(nextType)
-    const firstCat = categories.find((c) => c.type === nextType)
-    setTxCategoryId(firstCat?.id ?? '')
-  }
-
-  const handleSaveTransaction = async (e) => {
-    e.preventDefault()
-    if (!supabase || !userId || isSavingTx) return
-
-    const numericAmount = Number(txAmount)
-    if (!numericAmount || numericAmount <= 0) {
-      setErrorMessage('Nominal transaksi harus lebih dari 0.')
-      return
-    }
-    if (!txWalletId) {
-      setErrorMessage('Pilih dompet terlebih dahulu.')
-      return
-    }
-    if (!txCategoryId) {
-      setErrorMessage('Pilih kategori terlebih dahulu.')
-      return
-    }
-
-    setIsSavingTx(true)
-    setErrorMessage('')
-    try {
-      const { error } = await supabase.from('transactions').insert({
-        user_id: userId,
-        wallet_id: txWalletId,
-        category_id: txCategoryId,
-        type: txType,
-        amount: numericAmount,
-        transaction_date: txDate || getTodayDateString(),
-        description: txDescription.trim() || null,
-      })
-
-      if (error) throw error
-      setIsTxModalOpen(false)
-      await fetchFinanceData()
-    } catch (err) {
-      setErrorMessage(err?.message || 'Gagal menyimpan transaksi.')
-    } finally {
-      setIsSavingTx(false)
-    }
-  }
-
   const handleDeleteTransaction = async (txId) => {
     if (!supabase || deletingTxId) return
     setDeletingTxId(txId)
@@ -280,6 +349,38 @@ export default function FinanceTab({ userId }) {
     } finally {
       setDeletingTxId(null)
     }
+  }
+
+  const handleExportCsv = () => {
+    if (filteredTransactions.length === 0) return
+    const rows = filteredTransactions.map((tx) => {
+      const isTransfer = tx.type === 'transfer'
+      const transferMeta = isTransfer
+        ? parseTransferDescription(tx.description)
+        : null
+      const sourceWallet = walletMap.get(tx.wallet_id)?.name || 'Dompet'
+      const destWallet = transferMeta?.destWalletId
+        ? walletMap.get(transferMeta.destWalletId)?.name || 'Dompet Tujuan'
+        : ''
+
+      return {
+        date: tx.transaction_date || '',
+        type:
+          tx.type === 'income'
+            ? 'Pemasukan'
+            : isTransfer
+              ? 'Transfer'
+              : 'Pengeluaran',
+        category: isTransfer
+          ? 'Transfer Antar Dompet'
+          : categoryMap.get(tx.category_id)?.name || '-',
+        wallet: isTransfer ? `${sourceWallet} -> ${destWallet}` : sourceWallet,
+        amount: Number(tx.amount) || 0,
+        note: isTransfer ? transferMeta?.note || '' : tx.description || '',
+      }
+    })
+    const suffix = filterMonth || 'semua'
+    exportTransactionsToCsv(rows, `transaksi-my-life-manager-${suffix}.csv`)
   }
 
   const openAddWalletModal = () => {
@@ -336,6 +437,77 @@ export default function FinanceTab({ userId }) {
     }
   }
 
+  // Quick Presets handlers
+  const openAddPresetModal = () => {
+    setPresetLabel('')
+    setPresetAmount('')
+    setPresetWalletId(wallets[0]?.id ?? '')
+    setPresetCategoryId(expenseCategories[0]?.id ?? '')
+    setIsPresetModalOpen(true)
+  }
+
+  const handleAddPreset = (e) => {
+    e.preventDefault()
+    const trimmed = presetLabel.trim()
+    const numeric = Number(presetAmount)
+    if (!trimmed || !numeric || numeric <= 0 || !presetWalletId || !presetCategoryId) {
+      return
+    }
+    const newPreset = {
+      id: `${Date.now()}`,
+      label: trimmed,
+      amount: numeric,
+      walletId: presetWalletId,
+      categoryId: presetCategoryId,
+    }
+    savePresets([...presets, newPreset].slice(0, 6))
+    setIsPresetModalOpen(false)
+  }
+
+  const handleDeletePreset = (id) => {
+    savePresets(presets.filter((p) => p.id !== id))
+  }
+
+  const handleRunPreset = async (preset) => {
+    if (!supabase || !userId || runningPresetId) return
+    setRunningPresetId(preset.id)
+    setErrorMessage('')
+    setToastMessage('')
+    try {
+      const validWallet = walletMap.has(preset.walletId)
+        ? preset.walletId
+        : wallets[0]?.id
+      const validCategory = categoryMap.has(preset.categoryId)
+        ? preset.categoryId
+        : expenseCategories[0]?.id
+
+      if (!validWallet || !validCategory) {
+        throw new Error('Dompet atau kategori preset tidak ditemukan.')
+      }
+
+      const { error } = await supabase.from('transactions').insert({
+        user_id: userId,
+        wallet_id: validWallet,
+        category_id: validCategory,
+        type: 'expense',
+        amount: Number(preset.amount),
+        transaction_date: getTodayDateString(),
+        description: preset.label,
+      })
+      if (error) throw error
+
+      setToastMessage(
+        `Tercatat: ${preset.label} (${formatRupiah(preset.amount)})`,
+      )
+      setTimeout(() => setToastMessage(''), 3000)
+      await fetchFinanceData()
+    } catch (err) {
+      setErrorMessage(err?.message || 'Gagal menjalankan preset transaksi.')
+    } finally {
+      setRunningPresetId(null)
+    }
+  }
+
   if (isLoading) {
     return (
       <div className="flex flex-col items-center justify-center py-16 text-slate-500">
@@ -348,7 +520,7 @@ export default function FinanceTab({ userId }) {
   const needsOnboarding = wallets.length === 0 || categories.length === 0
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
       {errorMessage && (
         <div
           role="alert"
@@ -356,6 +528,12 @@ export default function FinanceTab({ userId }) {
         >
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
           <span>{errorMessage}</span>
+        </div>
+      )}
+
+      {toastMessage && (
+        <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-700">
+          {toastMessage}
         </div>
       )}
 
@@ -403,11 +581,30 @@ export default function FinanceTab({ userId }) {
       <div className="grid grid-cols-1 items-start gap-4 md:grid-cols-2 lg:grid-cols-3">
         {/* Kartu Total Saldo Keseluruhan */}
         <section className="rounded-2xl bg-slate-900 p-5 text-white shadow-sm">
-          <p className="text-xs font-medium text-slate-300">
-            Total Saldo Keseluruhan
-          </p>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-medium text-slate-300">
+              Total Saldo Keseluruhan
+            </p>
+            <button
+              id="toggle-privacy-balance"
+              type="button"
+              onClick={toggleHideBalances}
+              aria-label={
+                hideBalances ? 'Tampilkan saldo' : 'Sembunyikan saldo'
+              }
+              title={hideBalances ? 'Tampilkan saldo' : 'Sembunyikan saldo'}
+              className="rounded-lg p-1.5 text-slate-300 transition hover:bg-slate-800 hover:text-white"
+            >
+              {hideBalances ? (
+                <EyeOff className="h-4 w-4" />
+              ) : (
+                <Eye className="h-4 w-4" />
+              )}
+            </button>
+          </div>
+
           <p className="mt-1 text-2xl font-bold tracking-tight">
-            {formatRupiah(totalBalance)}
+            {displayMoney(totalBalance)}
           </p>
 
           <div className="mt-4 grid grid-cols-2 gap-2.5 border-t border-slate-800 pt-3.5">
@@ -417,7 +614,7 @@ export default function FinanceTab({ userId }) {
                 <span>Pemasukan</span>
               </div>
               <p className="mt-1 truncate text-sm font-semibold text-white">
-                {formatRupiah(monthlySummary.income)}
+                {displayMoney(monthlySummary.income)}
               </p>
             </div>
             <div className="rounded-xl bg-slate-800/70 px-3 py-2.5">
@@ -426,7 +623,7 @@ export default function FinanceTab({ userId }) {
                 <span>Pengeluaran</span>
               </div>
               <p className="mt-1 truncate text-sm font-semibold text-white">
-                {formatRupiah(monthlySummary.expense)}
+                {displayMoney(monthlySummary.expense)}
               </p>
             </div>
           </div>
@@ -474,7 +671,7 @@ export default function FinanceTab({ userId }) {
                           {wallet.name}
                         </p>
                         <p className="truncate text-sm font-bold text-slate-900">
-                          {formatRupiah(currentBalance)}
+                          {displayMoney(currentBalance)}
                         </p>
                       </div>
                     </div>
@@ -494,39 +691,164 @@ export default function FinanceTab({ userId }) {
         </section>
       </div>
 
-      {/* Daftar Transaksi Bulan Berjalan */}
-      <section className="space-y-2.5">
-        <div className="flex items-center justify-between">
+      {/* Preset Transaksi Cepat (Quick Presets) */}
+      {!needsOnboarding && (
+        <section className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-2xs">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Zap className="h-4 w-4 text-amber-500" />
+              <h2 className="text-sm font-bold text-slate-900">
+                Preset Transaksi Cepat
+              </h2>
+            </div>
+            {presets.length < 6 && (
+              <button
+                id="add-preset-button"
+                type="button"
+                onClick={openAddPresetModal}
+                className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-700 transition hover:bg-slate-100"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Preset</span>
+              </button>
+            )}
+          </div>
+
+          {presets.length === 0 ? (
+            <p className="mt-2 text-xs text-slate-400">
+              Buat shortcut sekali klik untuk pengeluaran rutin (misal: Bensin,
+              Kopi, Parkir).
+            </p>
+          ) : (
+            <div className="mt-3 flex flex-wrap gap-2">
+              {presets.map((preset) => (
+                <div
+                  key={preset.id}
+                  className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-50 text-xs"
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleRunPreset(preset)}
+                    disabled={runningPresetId === preset.id}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 font-semibold text-slate-800 transition hover:text-slate-950 disabled:opacity-50"
+                  >
+                    {runningPresetId === preset.id ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Zap className="h-3.5 w-3.5 text-amber-500" />
+                    )}
+                    <span>{preset.label}</span>
+                    <span className="font-normal text-slate-500">
+                      {formatRupiah(preset.amount)}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeletePreset(preset.id)}
+                    aria-label={`Hapus preset ${preset.label}`}
+                    className="border-l border-slate-200 px-2 py-2 text-slate-400 transition hover:text-rose-600"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Daftar Transaksi + Pencarian, Filter & Export CSV */}
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-bold text-slate-900">
-              Transaksi {monthRange.label}
+              Riwayat Transaksi
             </h2>
             <p className="text-[11px] text-slate-400">
-              {monthlyTransactions.length} catatan bulan ini
+              {filteredTransactions.length} catatan ditampilkan
             </p>
           </div>
-          <button
-            id="add-transaction-button"
-            type="button"
-            onClick={openAddTxModal}
-            disabled={wallets.length === 0 || categories.length === 0}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>Transaksi</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              id="export-csv-button"
+              type="button"
+              onClick={handleExportCsv}
+              disabled={filteredTransactions.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Export CSV</span>
+            </button>
+            <button
+              id="add-transaction-button"
+              type="button"
+              onClick={() => setIsTxModalOpen(true)}
+              disabled={wallets.length === 0 || categories.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Transaksi</span>
+            </button>
+          </div>
         </div>
 
-        {monthlyTransactions.length === 0 ? (
+        {/* Bar Pencarian & Filter */}
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Cari catatan / kategori..."
+              className="w-full rounded-xl border border-slate-200 bg-white py-2 pr-3 pl-9 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
+            />
+          </div>
+
+          <select
+            aria-label="Filter Dompet"
+            value={filterWalletId}
+            onChange={(e) => setFilterWalletId(e.target.value)}
+            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:border-slate-900 focus:outline-none"
+          >
+            <option value="all">Semua Dompet</option>
+            {wallets.map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.name}
+              </option>
+            ))}
+          </select>
+
+          <input
+            type="month"
+            aria-label="Filter Bulan"
+            value={filterMonth}
+            onChange={(e) => setFilterMonth(e.target.value)}
+            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:border-slate-900 focus:outline-none"
+          />
+        </div>
+
+        {filteredTransactions.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-200 bg-white px-4 py-8 text-center text-xs text-slate-400">
-            Belum ada transaksi di bulan {monthRange.label}.
+            Tidak ada transaksi yang cocok dengan filter saat ini.
           </div>
         ) : (
           <div className="space-y-2">
-            {monthlyTransactions.map((tx) => {
+            {filteredTransactions.map((tx) => {
               const isIncome = tx.type === 'income'
+              const isTransfer = tx.type === 'transfer'
+              const transferMeta = isTransfer
+                ? parseTransferDescription(tx.description)
+                : null
               const category = categoryMap.get(tx.category_id)
               const wallet = walletMap.get(tx.wallet_id)
+              const destWallet = transferMeta?.destWalletId
+                ? walletMap.get(transferMeta.destWalletId)
+                : null
+              const noteText = isTransfer
+                ? transferMeta?.note
+                : tx.description
+
               return (
                 <div
                   key={tx.id}
@@ -537,27 +859,34 @@ export default function FinanceTab({ userId }) {
                       className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
                         isIncome
                           ? 'bg-emerald-50 text-emerald-600'
-                          : 'bg-rose-50 text-rose-600'
+                          : isTransfer
+                            ? 'bg-sky-50 text-sky-600'
+                            : 'bg-rose-50 text-rose-600'
                       }`}
                     >
                       {isIncome ? (
                         <ArrowDownLeft className="h-4 w-4" />
+                      ) : isTransfer ? (
+                        <ArrowLeftRight className="h-4 w-4" />
                       ) : (
                         <ArrowUpRight className="h-4 w-4" />
                       )}
                     </div>
                     <div className="min-w-0">
                       <p className="truncate text-sm font-semibold text-slate-900">
-                        {category?.name || (isIncome ? 'Pemasukan' : 'Pengeluaran')}
+                        {isTransfer
+                          ? `Transfer: ${wallet?.name || 'Asal'} → ${destWallet?.name || 'Tujuan'}`
+                          : category?.name ||
+                            (isIncome ? 'Pemasukan' : 'Pengeluaran')}
                       </p>
-                      {tx.description && (
+                      {noteText && (
                         <p className="truncate text-xs text-slate-500">
-                          {tx.description}
+                          {noteText}
                         </p>
                       )}
                       <p className="mt-0.5 text-[11px] text-slate-400">
-                        {formatShortDate(tx.transaction_date)} •{' '}
-                        {wallet?.name || 'Dompet'}
+                        {formatShortDate(tx.transaction_date)}
+                        {!isTransfer ? ` • ${wallet?.name || 'Dompet'}` : ''}
                       </p>
                     </div>
                   </div>
@@ -565,10 +894,14 @@ export default function FinanceTab({ userId }) {
                   <div className="flex shrink-0 items-center gap-2">
                     <span
                       className={`text-sm font-bold ${
-                        isIncome ? 'text-emerald-600' : 'text-rose-600'
+                        isIncome
+                          ? 'text-emerald-600'
+                          : isTransfer
+                            ? 'text-sky-600'
+                            : 'text-rose-600'
                       }`}
                     >
-                      {isIncome ? '+' : '-'}
+                      {isIncome ? '+' : isTransfer ? '' : '-'}
                       {formatRupiah(tx.amount)}
                     </span>
                     <button
@@ -592,153 +925,15 @@ export default function FinanceTab({ userId }) {
         )}
       </section>
 
-      {/* Modal Tambah Transaksi */}
-      {isTxModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 backdrop-blur-xs sm:items-center sm:p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="tx-modal-title"
-        >
-          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-              <h3 id="tx-modal-title" className="text-base font-bold text-slate-900">
-                Catat Transaksi
-              </h3>
-              <button
-                type="button"
-                onClick={() => setIsTxModalOpen(false)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveTransaction} className="mt-4 space-y-3.5">
-              {/* Toggle Tipe */}
-              <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-100 p-1">
-                <button
-                  type="button"
-                  onClick={() => handleTxTypeChange('expense')}
-                  className={`rounded-lg py-2 text-xs font-semibold transition ${
-                    txType === 'expense'
-                      ? 'bg-rose-600 text-white shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Pengeluaran
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleTxTypeChange('income')}
-                  className={`rounded-lg py-2 text-xs font-semibold transition ${
-                    txType === 'income'
-                      ? 'bg-emerald-600 text-white shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Pemasukan
-                </button>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-600">
-                  Nominal (Rp)
-                </label>
-                <input
-                  type="number"
-                  min="1"
-                  step="any"
-                  required
-                  value={txAmount}
-                  onChange={(e) => setTxAmount(e.target.value)}
-                  placeholder="Contoh: 50000"
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-600">
-                    Dompet
-                  </label>
-                  <select
-                    required
-                    value={txWalletId}
-                    onChange={(e) => setTxWalletId(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-medium text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
-                  >
-                    {wallets.map((w) => (
-                      <option key={w.id} value={w.id}>
-                        {w.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-600">
-                    Kategori
-                  </label>
-                  <select
-                    required
-                    value={txCategoryId}
-                    onChange={(e) => setTxCategoryId(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-medium text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
-                  >
-                    {filteredCategories.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-600">
-                  Tanggal
-                </label>
-                <input
-                  type="date"
-                  required
-                  value={txDate}
-                  onChange={(e) => setTxDate(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-600">
-                  Catatan (Opsional)
-                </label>
-                <input
-                  type="text"
-                  value={txDescription}
-                  onChange={(e) => setTxDescription(e.target.value)}
-                  placeholder="Contoh: Makan siang nasi padang"
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
-                />
-              </div>
-
-              <button
-                type="submit"
-                disabled={isSavingTx}
-                className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 py-3 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-60"
-              >
-                {isSavingTx ? (
-                  <>
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    <span>Menyimpan...</span>
-                  </>
-                ) : (
-                  <span>Simpan Transaksi</span>
-                )}
-              </button>
-            </form>
-          </div>
-        </div>
-      )}
+      {/* Modal Tambah Transaksi (termasuk Transfer) */}
+      <TransactionModal
+        isOpen={isTxModalOpen}
+        onClose={() => setIsTxModalOpen(false)}
+        userId={userId}
+        wallets={wallets}
+        categories={categories}
+        onSaved={fetchFinanceData}
+      />
 
       {/* Modal Tambah / Edit Dompet */}
       {isWalletModalOpen && (
@@ -749,7 +944,7 @@ export default function FinanceTab({ userId }) {
           aria-labelledby="wallet-modal-title"
         >
           <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3
                 id="wallet-modal-title"
                 className="text-base font-bold text-slate-900"
@@ -806,8 +1001,114 @@ export default function FinanceTab({ userId }) {
                     <span>Menyimpan...</span>
                   </>
                 ) : (
-                  <span>{editingWallet ? 'Simpan Perubahan' : 'Tambah Dompet'}</span>
+                  <span>
+                    {editingWallet ? 'Simpan Perubahan' : 'Tambah Dompet'}
+                  </span>
                 )}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Tambah Preset Transaksi Cepat */}
+      {isPresetModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 backdrop-blur-xs sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="preset-modal-title"
+        >
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3
+                id="preset-modal-title"
+                className="text-base font-bold text-slate-900"
+              >
+                Buat Preset Cepat
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsPresetModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleAddPreset} className="mt-4 space-y-3.5">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Nama Preset
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={presetLabel}
+                  onChange={(e) => setPresetLabel(e.target.value)}
+                  placeholder="Contoh: Bensin, Kopi, Parkir"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Nominal (Rp)
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  required
+                  value={presetAmount}
+                  onChange={(e) => setPresetAmount(e.target.value)}
+                  placeholder="Contoh: 25000"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-600">
+                    Dompet
+                  </label>
+                  <select
+                    required
+                    value={presetWalletId}
+                    onChange={(e) => setPresetWalletId(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-medium text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
+                  >
+                    {wallets.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-600">
+                    Kategori
+                  </label>
+                  <select
+                    required
+                    value={presetCategoryId}
+                    onChange={(e) => setPresetCategoryId(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-medium text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
+                  >
+                    {expenseCategories.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 py-3 text-sm font-semibold text-white transition hover:bg-slate-800"
+              >
+                Simpan Preset
               </button>
             </form>
           </div>
