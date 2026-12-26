@@ -14,6 +14,7 @@ import {
   Mic,
   MicOff,
   ReceiptText,
+  Users,
   Wand2,
   Wrench,
 } from 'lucide-react'
@@ -53,6 +54,7 @@ export default function HomeTab({
   const [schedules, setSchedules] = useState([])
   const [debts, setDebts] = useState([])
   const [bills, setBills] = useState([])
+  const [sharedSubsDue, setSharedSubsDue] = useState([])
   const [habitProgress, setHabitProgress] = useState({ done: 0, total: 0 })
 
   const [isLoading, setIsLoading] = useState(true)
@@ -101,6 +103,9 @@ export default function HomeTab({
         billsRes,
         habitsRes,
         habitLogsRes,
+        sharedSubsRes,
+        sharedMembersRes,
+        sharedPaymentsRes,
       ] = await Promise.all([
         applyWorkspaceScope(
           supabase
@@ -146,6 +151,24 @@ export default function HomeTab({
           .from('habit_logs')
           .select('habit_id')
           .eq('completed_date', todayStr),
+        applyWorkspaceScope(
+          supabase.from('shared_subscriptions').select('*'),
+          userId,
+          activeWorkspace,
+        ).order('due_day', { ascending: true }),
+        applyWorkspaceScope(
+          supabase.from('shared_subscription_members').select('*'),
+          userId,
+          activeWorkspace,
+        ),
+        applyWorkspaceScope(
+          supabase
+            .from('shared_subscription_payments')
+            .select('*')
+            .eq('billing_month', currentMonthKey),
+          userId,
+          activeWorkspace,
+        ),
       ])
 
       if (walletsRes.error) throw walletsRes.error
@@ -164,6 +187,36 @@ export default function HomeTab({
       setSchedules(schedulesRes.data ?? [])
       setDebts(debtsRes.data ?? [])
       setBills(fetchedBills)
+
+      // Hitung langganan bersama yang H-3 s/d lewat jatuh tempo dan masih ada yang belum bayar
+      const fetchedSubs = sharedSubsRes.data ?? []
+      const fetchedMembers = sharedMembersRes.data ?? []
+      const paidMemberIds = new Set(
+        (sharedPaymentsRes.data ?? [])
+          .filter((p) => p.status === 'paid')
+          .map((p) => p.member_id),
+      )
+      const dueSharedSubs = fetchedSubs
+        .filter(
+          (s) =>
+            s.is_active !== false &&
+            (Number(s.due_day) || 1) - todayDayOfMonth <= 3,
+        )
+        .map((s) => {
+          const subMembers = fetchedMembers.filter(
+            (m) => m.subscription_id === s.id,
+          )
+          const unpaidMembers = subMembers.filter(
+            (m) => !paidMemberIds.has(m.id),
+          )
+          return {
+            ...s,
+            totalMembers: subMembers.length,
+            unpaidCount: unpaidMembers.length,
+          }
+        })
+        .filter((s) => s.unpaidCount > 0)
+      setSharedSubsDue(dueSharedSubs)
 
       const totalHabits = (habitsRes.data ?? []).length
       const doneHabitIds = new Set(
@@ -653,6 +706,62 @@ export default function HomeTab({
           </section>
         )
       })()}
+
+      {/* Pengingat Patungan / Langganan Bersama Jatuh Tempo <= 3 Hari */}
+      {billsReminderEnabled && sharedSubsDue.length > 0 && (
+        <section
+          role="button"
+          tabIndex={0}
+          onClick={() => onNavigateTab?.('rencana', 'patungan')}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault()
+              onNavigateTab?.('rencana', 'patungan')
+            }
+          }}
+          className="cursor-pointer rounded-2xl border border-emerald-300/80 bg-emerald-50/70 p-4 shadow-2xs transition hover:border-emerald-400 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:hover:border-emerald-400/50"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Users className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+              <h2 className="text-sm font-bold text-slate-900 dark:text-emerald-200">
+                Pengingat Patungan (&le; 3 Hari)
+              </h2>
+            </div>
+            <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+              <span>Kirim WA</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </span>
+          </div>
+          <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {sharedSubsDue.map((sub) => {
+              const diff = (Number(sub.due_day) || 1) - todayDayOfMonth
+              return (
+                <div
+                  key={sub.id}
+                  className="flex items-center justify-between gap-2 rounded-xl bg-white/90 px-3 py-2 text-xs dark:bg-slate-900/80"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold text-slate-900 dark:text-white">
+                      {sub.name}
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {diff < 0
+                        ? `Lewat jatuh tempo (tgl ${sub.due_day})`
+                        : diff === 0
+                          ? 'Jatuh tempo hari ini'
+                          : `H-${diff} (tgl ${sub.due_day})`}
+                    </p>
+                  </div>
+                  <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">
+                    {sub.unpaidCount} belum bayar
+                  </span>
+                </div>
+              )
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Ringkasan Progres Habit Hari Ini */}
       {habitProgress.total > 0 && (

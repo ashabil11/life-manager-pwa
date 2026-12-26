@@ -13,6 +13,7 @@ import {
   ReceiptText,
   Target,
   Trash2,
+  Users,
   X,
 } from 'lucide-react'
 import {
@@ -29,12 +30,14 @@ import {
 import { supabase } from '../lib/supabase'
 import CalculatorSection from './CalculatorSection'
 import NetWorthSection from './NetWorthSection'
+import SharedSubscriptionsSection from './SharedSubscriptionsSection'
 
 const SUB_TABS = [
   { id: 'anggaran', label: 'Anggaran', icon: Target },
   { id: 'tabungan', label: 'Tabungan', icon: PiggyBank },
   { id: 'utang', label: 'Utang/Piutang', icon: HandCoins },
   { id: 'tagihan', label: 'Tagihan', icon: ReceiptText },
+  { id: 'patungan', label: 'Patungan', icon: Users },
   { id: 'aset', label: 'Aset & Net Worth', icon: Landmark },
   { id: 'kalkulator', label: 'Kalkulator', icon: Calculator },
 ]
@@ -44,9 +47,16 @@ export default function PlanningTab({
   refreshKey = 0,
   hideBalances = false,
   onFinanceChanged,
+  initialSubTab = null,
 }) {
   const { activeWorkspace } = useWorkspace()
-  const [subTab, setSubTab] = useState('anggaran')
+  const [subTab, setSubTab] = useState(initialSubTab || 'anggaran')
+
+  useEffect(() => {
+    if (initialSubTab) {
+      setSubTab(initialSubTab)
+    }
+  }, [initialSubTab])
   const [isLoading, setIsLoading] = useState(true)
   const [errorMessage, setErrorMessage] = useState('')
   const [toastMessage, setToastMessage] = useState('')
@@ -1278,7 +1288,16 @@ export default function PlanningTab({
         </section>
       )}
 
-      {/* ==================== SUB-TAB 5: ASET & NET WORTH ==================== */}
+      {/* ==================== SUB-TAB 5: PATUNGAN / LANGGANAN BERSAMA ==================== */}
+      {subTab === 'patungan' && (
+        <SharedSubscriptionsSection
+          userId={userId}
+          refreshKey={refreshKey}
+          hideBalances={hideBalances}
+        />
+      )}
+
+      {/* ==================== SUB-TAB 6: ASET & NET WORTH ==================== */}
       {subTab === 'aset' && (
         <NetWorthSection userId={userId} hideBalances={hideBalances} />
       )}

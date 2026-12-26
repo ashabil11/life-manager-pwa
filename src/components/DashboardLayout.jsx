@@ -71,6 +71,7 @@ export default function DashboardLayout({
   const [isAdminUsersModalOpen, setIsAdminUsersModalOpen] = useState(false)
   const [pendingUsersCount, setPendingUsersCount] = useState(0)
   const [financeRefreshKey, setFinanceRefreshKey] = useState(0)
+  const [planningSubTab, setPlanningSubTab] = useState(null)
   const [budgetAlertMessage, setBudgetAlertMessage] = useState('')
 
   // Preferensi Notifikasi dari profiles.notification_prefs
@@ -770,7 +771,12 @@ export default function DashboardLayout({
               refreshKey={financeRefreshKey}
               hideBalances={hideBalances}
               onToggleHideBalances={toggleHideBalances}
-              onNavigateTab={setActiveTab}
+              onNavigateTab={(tab, sub) => {
+                if (tab === 'rencana' && sub) {
+                  setPlanningSubTab(sub)
+                }
+                setActiveTab(tab)
+              }}
               onFinanceChanged={() => setFinanceRefreshKey((k) => k + 1)}
               notificationPrefs={notifPrefs}
             />
@@ -790,6 +796,7 @@ export default function DashboardLayout({
               refreshKey={financeRefreshKey}
               hideBalances={hideBalances}
               onFinanceChanged={() => setFinanceRefreshKey((k) => k + 1)}
+              initialSubTab={planningSubTab}
             />
           )}
           {activeTab === 'agenda' && <AgendaTab userId={userId} />}
