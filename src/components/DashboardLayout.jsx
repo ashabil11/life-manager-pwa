@@ -15,6 +15,7 @@ import {
 import {
   disableNotifications,
   enableNotifications,
+  getNotificationDiagnostics,
   getNotificationStatus,
   isOneSignalConfigured,
 } from '../lib/onesignal'
@@ -381,6 +382,62 @@ export default function DashboardLayout({ session }) {
                     terlebih dahulu agar push notification dapat berfungsi.
                   </p>
                 </div>
+
+                {/* Info Diagnosa */}
+                {(() => {
+                  const diag = getNotificationDiagnostics()
+                  const rawErr =
+                    notifError || (diag.rawError !== '-' ? diag.rawError : '-')
+                  return (
+                    <div className="rounded-2xl border border-slate-200/80 bg-slate-50/80 px-3.5 py-3 text-[11px] text-slate-600">
+                      <p className="mb-1.5 font-semibold uppercase tracking-wider text-slate-400">
+                        Info Diagnosa
+                      </p>
+                      <dl className="space-y-1 font-mono">
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-slate-400">App ID:</dt>
+                          <dd className="text-right font-semibold text-slate-700">
+                            {diag.appIdStatus}
+                          </dd>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-slate-400">SDK CDN:</dt>
+                          <dd className="text-right font-semibold text-slate-700">
+                            {diag.sdkCdnStatus}
+                          </dd>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <dt className="shrink-0 text-slate-400">
+                            Service Worker:
+                          </dt>
+                          <dd className="break-all text-right text-slate-700">
+                            {diag.serviceWorkerUrl}
+                          </dd>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <dt className="text-slate-400">Izin Browser:</dt>
+                          <dd className="text-right font-semibold text-slate-700">
+                            {diag.browserPermission}
+                          </dd>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <dt className="shrink-0 text-slate-400">
+                            Error Asli:
+                          </dt>
+                          <dd
+                            className={`break-words text-right ${
+                              rawErr !== '-'
+                                ? 'font-semibold text-rose-600'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            {rawErr}
+                          </dd>
+                        </div>
+                      </dl>
+                    </div>
+                  )
+                })()}
               </div>
             </div>
           </div>

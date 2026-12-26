@@ -7,6 +7,33 @@ const DEFAULT_TIMEOUT_MESSAGE =
 
 export const isOneSignalConfigured = Boolean(ONESIGNAL_APP_ID)
 
+let lastRawError = ''
+
+export function getLastOneSignalError() {
+  return lastRawError
+}
+
+export function getNotificationDiagnostics() {
+  const hasWindow = typeof window !== 'undefined'
+  const sdkLoaded = Boolean(hasWindow && window.OneSignal)
+  const swControllerUrl =
+    hasWindow && 'serviceWorker' in navigator
+      ? navigator.serviceWorker.controller?.scriptURL || 'Tidak ada'
+      : 'Tidak ada'
+  const browserPermission =
+    hasWindow && 'Notification' in window
+      ? window.Notification.permission
+      : 'Tidak didukung'
+
+  return {
+    appIdStatus: isOneSignalConfigured ? 'Terisi' : 'Kosong',
+    sdkCdnStatus: sdkLoaded ? 'Termuat' : 'Belum/Gagal',
+    serviceWorkerUrl: swControllerUrl,
+    browserPermission,
+    rawError: lastRawError || '-',
+  }
+}
+
 export function isBrowserNotificationSupported() {
   if (typeof window === 'undefined') return false
   return 'Notification' in window && 'serviceWorker' in navigator
@@ -96,11 +123,13 @@ export async function initOneSignal() {
     } catch (err) {
       const msg = (err?.message || String(err || '')).toLowerCase()
       if (!msg.includes('already initialized')) {
+        lastRawError = err?.message || String(err || 'Unknown init error')
         throw err
       }
     }
     return OneSignal
   })().catch((err) => {
+    lastRawError = err?.message || String(err || 'Unknown init error')
     window.__oneSignalInitPromise = null
     throw err
   })
@@ -151,44 +180,56 @@ export async function getNotificationStatus() {
 }
 
 export async function enableNotifications() {
-  const OneSignal = await withTimeout(
-    initOneSignal(),
-    DEFAULT_TIMEOUT_MS,
-    DEFAULT_TIMEOUT_MESSAGE,
-  )
-  if (!OneSignal) {
-    throw new Error('OneSignal belum siap atau tidak didukung di browser ini.')
+  try {
+    const OneSignal = await withTimeout(
+      initOneSignal(),
+      DEFAULT_TIMEOUT_MS,
+      DEFAULT_TIMEOUT_MESSAGE,
+    )
+    if (!OneSignal) {
+      throw new Error('OneSignal belum siap atau tidak didukung di browser ini.')
+    }
+
+    await withTimeout(
+      OneSignal.Notifications.requestPermission(),
+      DEFAULT_TIMEOUT_MS,
+      DEFAULT_TIMEOUT_MESSAGE,
+    )
+    await withTimeout(
+      OneSignal.User.PushSubscription.optIn(),
+      DEFAULT_TIMEOUT_MS,
+      DEFAULT_TIMEOUT_MESSAGE,
+    )
+
+    lastRawError = ''
+    return getNotificationStatus()
+  } catch (err) {
+    lastRawError = err?.message || String(err || 'Unknown enable error')
+    throw err
   }
-
-  await withTimeout(
-    OneSignal.Notifications.requestPermission(),
-    DEFAULT_TIMEOUT_MS,
-    DEFAULT_TIMEOUT_MESSAGE,
-  )
-  await withTimeout(
-    OneSignal.User.PushSubscription.optIn(),
-    DEFAULT_TIMEOUT_MS,
-    DEFAULT_TIMEOUT_MESSAGE,
-  )
-
-  return getNotificationStatus()
 }
 
 export async function disableNotifications() {
-  const OneSignal = await withTimeout(
-    initOneSignal(),
-    DEFAULT_TIMEOUT_MS,
-    DEFAULT_TIMEOUT_MESSAGE,
-  )
-  if (!OneSignal) {
-    throw new Error('OneSignal belum siap atau tidak didukung di browser ini.')
+  try {
+    const OneSignal = await withTimeout(
+      initOneSignal(),
+      DEFAULT_TIMEOUT_MS,
+      DEFAULT_TIMEOUT_MESSAGE,
+    )
+    if (!OneSignal) {
+      throw new Error('OneSignal belum siap atau tidak didukung di browser ini.')
+    }
+
+    await withTimeout(
+      OneSignal.User.PushSubscription.optOut(),
+      DEFAULT_TIMEOUT_MS,
+      DEFAULT_TIMEOUT_MESSAGE,
+    )
+
+    lastRawError = ''
+    return getNotificationStatus()
+  } catch (err) {
+    lastRawError = err?.message || String(err || 'Unknown disable error')
+    throw err
   }
-
-  await withTimeout(
-    OneSignal.User.PushSubscription.optOut(),
-    DEFAULT_TIMEOUT_MS,
-    DEFAULT_TIMEOUT_MESSAGE,
-  )
-
-  return getNotificationStatus()
 }
