@@ -9,6 +9,7 @@ import {
   Lightbulb,
   Loader2,
   PieChart as PieChartIcon,
+  Sparkles,
   TrendingUp,
   Wrench,
 } from 'lucide-react'
@@ -94,6 +95,7 @@ export default function AnalysisTab({ userId, refreshKey = 0 }) {
   const [selectedMonth, setSelectedMonth] = useState(now.getMonth())
 
   const [transactions, setTransactions] = useState([])
+  const [prevTransactions, setPrevTransactions] = useState([])
   const [categories, setCategories] = useState([])
   const [agendas, setAgendas] = useState([])
   const [serviceLogs, setServiceLogs] = useState([])
@@ -102,12 +104,25 @@ export default function AnalysisTab({ userId, refreshKey = 0 }) {
   const [isLoading, setIsLoading] = useState(true)
   const [errorMessage, setErrorMessage] = useState('')
 
+  // AI Financial Insight state
+  const [aiInsight, setAiInsight] = useState(null)
+  const [isLoadingAi, setIsLoadingAi] = useState(false)
+  const [aiError, setAiError] = useState('')
+
   const monthMeta = useMemo(
     () => getMonthMeta(selectedYear, selectedMonth),
     [selectedYear, selectedMonth],
   )
 
+  const prevMonthMeta = useMemo(() => {
+    const prevY = selectedMonth === 0 ? selectedYear - 1 : selectedYear
+    const prevM = selectedMonth === 0 ? 11 : selectedMonth - 1
+    return getMonthMeta(prevY, prevM)
+  }, [selectedYear, selectedMonth])
+
   const handlePrevMonth = () => {
+    setAiInsight(null)
+    setAiError('')
     if (selectedMonth === 0) {
       setSelectedYear((y) => y - 1)
       setSelectedMonth(11)
@@ -117,6 +132,8 @@ export default function AnalysisTab({ userId, refreshKey = 0 }) {
   }
 
   const handleNextMonth = () => {
+    setAiInsight(null)
+    setAiError('')
     if (selectedMonth === 11) {
       setSelectedYear((y) => y + 1)
       setSelectedMonth(0)
@@ -130,36 +147,44 @@ export default function AnalysisTab({ userId, refreshKey = 0 }) {
     setIsLoading(true)
     setErrorMessage('')
     try {
-      const [txRes, catRes, agendaRes, logsRes, schedRes] = await Promise.all([
-        supabase
-          .from('transactions')
-          .select('id, type, amount, category_id, transaction_date')
-          .gte('transaction_date', monthMeta.startDate)
-          .lte('transaction_date', monthMeta.endDate),
-        supabase.from('categories').select('id, name, type'),
-        supabase
-          .from('agendas')
-          .select('id, status, due_at')
-          .gte('due_at', monthMeta.startIso)
-          .lte('due_at', monthMeta.endIso),
-        supabase
-          .from('maintenance_logs')
-          .select('id, cost, service_date')
-          .gte('service_date', monthMeta.startDate)
-          .lte('service_date', monthMeta.endDate),
-        supabase
-          .from('maintenance_schedules')
-          .select('id, vehicle_name, service_type, next_service_date')
-          .order('next_service_date', { ascending: true }),
-      ])
+      const [txRes, prevTxRes, catRes, agendaRes, logsRes, schedRes] =
+        await Promise.all([
+          supabase
+            .from('transactions')
+            .select('id, type, amount, category_id, transaction_date')
+            .gte('transaction_date', monthMeta.startDate)
+            .lte('transaction_date', monthMeta.endDate),
+          supabase
+            .from('transactions')
+            .select('id, type, amount, category_id')
+            .gte('transaction_date', prevMonthMeta.startDate)
+            .lte('transaction_date', prevMonthMeta.endDate),
+          supabase.from('categories').select('id, name, type'),
+          supabase
+            .from('agendas')
+            .select('id, status, due_at')
+            .gte('due_at', monthMeta.startIso)
+            .lte('due_at', monthMeta.endIso),
+          supabase
+            .from('maintenance_logs')
+            .select('id, cost, service_date')
+            .gte('service_date', monthMeta.startDate)
+            .lte('service_date', monthMeta.endDate),
+          supabase
+            .from('maintenance_schedules')
+            .select('id, vehicle_name, service_type, next_service_date')
+            .order('next_service_date', { ascending: true }),
+        ])
 
       if (txRes.error) throw txRes.error
+      if (prevTxRes.error) throw prevTxRes.error
       if (catRes.error) throw catRes.error
       if (agendaRes.error) throw agendaRes.error
       if (logsRes.error) throw logsRes.error
       if (schedRes.error) throw schedRes.error
 
       setTransactions(txRes.data ?? [])
+      setPrevTransactions(prevTxRes.data ?? [])
       setCategories(catRes.data ?? [])
       setAgendas(agendaRes.data ?? [])
       setServiceLogs(logsRes.data ?? [])
@@ -171,7 +196,7 @@ export default function AnalysisTab({ userId, refreshKey = 0 }) {
     } finally {
       setIsLoading(false)
     }
-  }, [userId, monthMeta])
+  }, [userId, monthMeta, prevMonthMeta])
 
   useEffect(() => {
     fetchAnalysisData()
@@ -358,42 +383,183 @@ export default function AnalysisTab({ userId, refreshKey = 0 }) {
     }
   }, [financeAnalytics.savingRate])
 
+  const handleGenerateAiInsight = async () => {
+    if (isLoadingAi) return
+    setIsLoadingAi(true)
+    setAiError('')
+    try {
+      const catMap = new Map()
+      categories.forEach((c) => catMap.set(c.id, c.name))
+
+      const currentByCat = {}
+      financeAnalytics.categoryBreakdown.forEach((item) => {
+        currentByCat[item.name] = item.value
+      })
+
+      let prevIncome = 0
+      let prevExpense = 0
+      const prevByCat = {}
+      prevTransactions.forEach((tx) => {
+        const amt = Number(tx.amount) || 0
+        if (tx.type === 'income') {
+          prevIncome += amt
+        } else if (tx.type === 'expense') {
+          prevExpense += amt
+          const cName = catMap.get(tx.category_id) || 'Lainnya'
+          prevByCat[cName] = (prevByCat[cName] || 0) + amt
+        }
+      })
+
+      const response = await fetch('/api/financial-insight', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          monthLabel: monthMeta.label,
+          prevMonthLabel: prevMonthMeta.label,
+          currentSummary: {
+            totalIncome: financeAnalytics.totalIncome,
+            totalExpense: financeAnalytics.totalExpense,
+            byCategory: currentByCat,
+          },
+          prevSummary: {
+            totalIncome: prevIncome,
+            totalExpense: prevExpense,
+            byCategory: prevByCat,
+          },
+        }),
+      })
+
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        throw new Error(data?.error || 'Gagal membuat analisis AI.')
+      }
+
+      setAiInsight({
+        highlights: data.highlights || [],
+        tips: data.tips || [],
+      })
+    } catch (err) {
+      setAiError(err?.message || 'Gagal menghubungi layanan Analisis AI.')
+    } finally {
+      setIsLoadingAi(false)
+    }
+  }
+
   return (
     <div className="space-y-4">
-      {/* Pemilih Bulan (Month Selector) */}
-      <section
-        aria-label="Pemilih Bulan"
-        className="flex items-center justify-between rounded-2xl border border-slate-200/80 bg-white px-3 py-2.5 shadow-2xs"
-      >
-        <button
-          id="analysis-prev-month"
-          type="button"
-          onClick={handlePrevMonth}
-          aria-label="Bulan sebelumnya"
-          className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 active:scale-95"
+      {/* Pemilih Bulan (Month Selector) + Tombol Analisis AI */}
+      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+        <section
+          aria-label="Pemilih Bulan"
+          className="flex flex-1 items-center justify-between rounded-2xl border border-slate-200/80 bg-white px-3 py-2.5 shadow-2xs"
         >
-          <ChevronLeft className="h-5 w-5" />
-        </button>
+          <button
+            id="analysis-prev-month"
+            type="button"
+            onClick={handlePrevMonth}
+            aria-label="Bulan sebelumnya"
+            className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 active:scale-95"
+          >
+            <ChevronLeft className="h-5 w-5" />
+          </button>
 
-        <div className="text-center">
-          <p className="text-[11px] font-medium text-slate-400">
-            Periode Analisis
-          </p>
-          <h2 className="text-sm font-bold text-slate-900">
-            {monthMeta.label}
-          </h2>
+          <div className="text-center">
+            <p className="text-[11px] font-medium text-slate-400">
+              Periode Analisis
+            </p>
+            <h2 className="text-sm font-bold text-slate-900">
+              {monthMeta.label}
+            </h2>
+          </div>
+
+          <button
+            id="analysis-next-month"
+            type="button"
+            onClick={handleNextMonth}
+            aria-label="Bulan berikutnya"
+            className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 active:scale-95"
+          >
+            <ChevronRight className="h-5 w-5" />
+          </button>
+        </section>
+
+        <button
+          id="generate-ai-insight-button"
+          type="button"
+          onClick={handleGenerateAiInsight}
+          disabled={isLoading || isLoadingAi}
+          className="inline-flex items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-4 py-3 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-500 active:scale-[0.99] disabled:opacity-60"
+        >
+          {isLoadingAi ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin" />
+              <span>Menganalisis...</span>
+            </>
+          ) : (
+            <>
+              <Sparkles className="h-4 w-4" />
+              <span>Analisis AI</span>
+            </>
+          )}
+        </button>
+      </div>
+
+      {aiError && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+          <span>{aiError}</span>
         </div>
+      )}
 
-        <button
-          id="analysis-next-month"
-          type="button"
-          onClick={handleNextMonth}
-          aria-label="Bulan berikutnya"
-          className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-600 transition hover:bg-slate-100 hover:text-slate-900 active:scale-95"
-        >
-          <ChevronRight className="h-5 w-5" />
-        </button>
-      </section>
+      {aiInsight && (
+        <section className="rounded-2xl border border-emerald-500/30 bg-emerald-50/70 p-4 shadow-2xs dark:border-emerald-500/30 dark:bg-emerald-500/10">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+            <h3 className="text-sm font-bold text-slate-900 dark:text-emerald-200">
+              Review Keuangan AI ({monthMeta.label} vs {prevMonthMeta.label})
+            </h3>
+          </div>
+
+          <div className="mt-3 grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div>
+              <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                Sorotan Utama
+              </p>
+              <ul className="space-y-1.5">
+                {aiInsight.highlights.map((item, i) => (
+                  <li
+                    key={i}
+                    className="flex items-start gap-2 text-xs leading-relaxed text-slate-700 dark:text-slate-200"
+                  >
+                    <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" />
+                    <span>{item}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div>
+              <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-400">
+                Saran Penghematan Praktis
+              </p>
+              <ul className="space-y-1.5">
+                {aiInsight.tips.map((tip, i) => (
+                  <li
+                    key={i}
+                    className="flex items-start gap-2 text-xs leading-relaxed text-slate-700 dark:text-slate-200"
+                  >
+                    <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500" />
+                    <span>{tip}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </section>
+      )}
 
       {errorMessage && (
         <div

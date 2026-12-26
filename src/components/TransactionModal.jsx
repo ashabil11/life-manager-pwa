@@ -5,8 +5,11 @@ import {
   Camera,
   Image as ImageIcon,
   Loader2,
+  Mic,
+  MicOff,
   Sparkles,
   Trash2,
+  Wand2,
   X,
 } from 'lucide-react'
 import {
@@ -42,14 +45,28 @@ export default function TransactionModal({
   const [receiptPreview, setReceiptPreview] = useState('')
   const [isScanning, setIsScanning] = useState(false)
   const [scanNotice, setScanNotice] = useState('')
+  const [magicText, setMagicText] = useState('')
+  const [isParsingMagic, setIsParsingMagic] = useState(false)
+  const [isListening, setIsListening] = useState(false)
+  const [multiParsedItems, setMultiParsedItems] = useState([])
+  const [isSavingBulk, setIsSavingBulk] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
+
+  const isSpeechSupported =
+    typeof window !== 'undefined' &&
+    Boolean(window.SpeechRecognition || window.webkitSpeechRecognition)
 
   useEffect(() => {
     if (!isOpen) return
     setErrorMessage('')
     setScanNotice('')
     setIsScanning(false)
+    setMagicText('')
+    setIsParsingMagic(false)
+    setIsListening(false)
+    setMultiParsedItems([])
+    setIsSavingBulk(false)
     setTxType('expense')
     setTxAmount('')
     setTxDate(getTodayDateString())
@@ -226,6 +243,177 @@ export default function TransactionModal({
       )
     } finally {
       setIsScanning(false)
+    }
+  }
+
+  const resolveCategoryId = (categoryName, type) => {
+    const pool = categories.filter((c) => c.type === type)
+    if (pool.length === 0) return null
+    if (!categoryName) return pool[0].id
+    const target = categoryName.toLowerCase()
+    const matched =
+      pool.find((c) => c.name.toLowerCase() === target) ||
+      pool.find(
+        (c) =>
+          c.name.toLowerCase().includes(target) ||
+          target.includes(c.name.toLowerCase()),
+      )
+    return matched ? matched.id : pool[0].id
+  }
+
+  const resolveWalletId = (walletName) => {
+    if (wallets.length === 0) return null
+    if (!walletName) return txWalletId || wallets[0].id
+    const target = walletName.toLowerCase()
+    const matched =
+      wallets.find((w) => w.name.toLowerCase() === target) ||
+      wallets.find(
+        (w) =>
+          w.name.toLowerCase().includes(target) ||
+          target.includes(w.name.toLowerCase()),
+      )
+    return matched ? matched.id : txWalletId || wallets[0].id
+  }
+
+  const handleVoiceDictation = () => {
+    if (!isSpeechSupported || isListening) return
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition
+    const recognition = new SpeechRec()
+    recognition.lang = 'id-ID'
+    recognition.interimResults = false
+    recognition.maxAlternatives = 1
+
+    setIsListening(true)
+    setErrorMessage('')
+
+    recognition.onresult = (event) => {
+      const transcript = event.results?.[0]?.[0]?.transcript || ''
+      if (transcript) {
+        setMagicText((prev) => (prev ? `${prev} ${transcript}` : transcript))
+      }
+    }
+    recognition.onerror = () => {
+      setErrorMessage(
+        'Gagal menangkap suara. Pastikan izin mikrofon di browser aktif.',
+      )
+      setIsListening(false)
+    }
+    recognition.onend = () => {
+      setIsListening(false)
+    }
+    recognition.start()
+  }
+
+  const handleMagicParse = async () => {
+    if (!magicText.trim() || isParsingMagic) return
+    setErrorMessage('')
+    setScanNotice('')
+    setMultiParsedItems([])
+    setIsParsingMagic(true)
+
+    try {
+      const response = await fetch('/api/parse-transaction', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: magicText.trim(),
+          categories: categories.map((c) => c.name),
+          wallets: wallets.map((w) => w.name),
+        }),
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        throw new Error(data?.error || 'Gagal memproses kalimat dengan AI.')
+      }
+
+      const list = Array.isArray(data.transactions) ? data.transactions : []
+      if (list.length === 0) {
+        throw new Error('Tidak ada transaksi yang terdeteksi dari teks.')
+      }
+
+      if (list.length === 1) {
+        const item = list[0]
+        const nextType = item.type === 'income' ? 'income' : 'expense'
+        setTxType(nextType)
+        setTxAmount(String(item.amount))
+        const catId = resolveCategoryId(item.category, nextType)
+        if (catId) setTxCategoryId(catId)
+        const walId = resolveWalletId(item.wallet)
+        if (walId) setTxWalletId(walId)
+        if (item.date) setTxDate(item.date)
+        setTxDescription(item.notes || '')
+        setScanNotice(
+          'Form berhasil diisi otomatis oleh AI! Periksa kembali sebelum menyimpan.',
+        )
+      } else {
+        setMultiParsedItems(
+          list.map((item, idx) => {
+            const nextType = item.type === 'income' ? 'income' : 'expense'
+            const catId = resolveCategoryId(item.category, nextType)
+            const walId = resolveWalletId(item.wallet)
+            const catName =
+              categories.find((c) => c.id === catId)?.name || item.category
+            const walName =
+              wallets.find((w) => w.id === walId)?.name ||
+              wallets[0]?.name ||
+              'Dompet'
+            return {
+              ...item,
+              _key: `${Date.now()}-${idx}`,
+              type: nextType,
+              category_id: catId,
+              wallet_id: walId,
+              category_label: catName,
+              wallet_label: walName,
+              transaction_date: item.date || getTodayDateString(),
+            }
+          }),
+        )
+      }
+    } catch (err) {
+      setErrorMessage(err?.message || 'Gagal memproses teks dengan AI.')
+    } finally {
+      setIsParsingMagic(false)
+    }
+  }
+
+  const handleSaveAllMulti = async () => {
+    if (!supabase || !userId || multiParsedItems.length === 0 || isSavingBulk) {
+      return
+    }
+    setIsSavingBulk(true)
+    setErrorMessage('')
+    try {
+      const payloads = multiParsedItems.map((item) => ({
+        user_id: userId,
+        wallet_id: item.wallet_id,
+        category_id: item.category_id,
+        type: item.type,
+        amount: Number(item.amount),
+        transaction_date: item.transaction_date,
+        description: item.notes || null,
+      }))
+
+      const { error } = await supabase.from('transactions').insert(payloads)
+      if (error) throw error
+
+      const uniqueExpenseCatIds = [
+        ...new Set(
+          payloads
+            .filter((p) => p.type === 'expense' && p.category_id)
+            .map((p) => p.category_id),
+        ),
+      ]
+      for (const catId of uniqueExpenseCatIds) {
+        await checkBudgetThreshold(catId)
+      }
+
+      onSaved?.()
+      onClose()
+    } catch (err) {
+      setErrorMessage(err?.message || 'Gagal menyimpan semua transaksi.')
+    } finally {
+      setIsSavingBulk(false)
     }
   }
 
@@ -523,6 +711,108 @@ export default function TransactionModal({
                     {scanNotice}
                   </div>
                 )}
+
+                {/* AI Magic Input (Teks Bebas / Dikte Suara) */}
+                <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5 dark:border-slate-700/70 dark:bg-slate-800/50">
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      id="magic-input-text"
+                      type="text"
+                      value={magicText}
+                      onChange={(e) => setMagicText(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault()
+                          handleMagicParse()
+                        }
+                      }}
+                      placeholder='Ketik / dikte: "Ngopi 18rb & bensin 30rb pakai Cash"'
+                      className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                    />
+                    {isSpeechSupported && (
+                      <button
+                        type="button"
+                        onClick={handleVoiceDictation}
+                        aria-label="Dikte suara"
+                        title="Dikte suara (id-ID)"
+                        className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border transition ${
+                          isListening
+                            ? 'border-rose-500 bg-rose-500 text-white animate-pulse'
+                            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                        }`}
+                      >
+                        {isListening ? (
+                          <MicOff className="h-3.5 w-3.5" />
+                        ) : (
+                          <Mic className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleMagicParse}
+                      disabled={isParsingMagic || !magicText.trim()}
+                      className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg bg-slate-900 px-2.5 text-[11px] font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50 dark:bg-emerald-600 dark:hover:bg-emerald-500"
+                    >
+                      {isParsingMagic ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Wand2 className="h-3.5 w-3.5" />
+                      )}
+                      <span>Proses AI</span>
+                    </button>
+                  </div>
+
+                  {/* Preview jika AI mendeteksi > 1 transaksi */}
+                  {multiParsedItems.length > 1 && (
+                    <div className="mt-2.5 space-y-2 border-t border-slate-200 pt-2.5 dark:border-slate-700">
+                      <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                        Terdeteksi {multiParsedItems.length} transaksi:
+                      </p>
+                      <div className="space-y-1.5">
+                        {multiParsedItems.map((item) => (
+                          <div
+                            key={item._key}
+                            className="flex items-center justify-between gap-2 rounded-lg bg-white px-2.5 py-1.5 text-[11px] dark:bg-slate-900"
+                          >
+                            <div className="min-w-0">
+                              <p className="truncate font-semibold text-slate-800 dark:text-slate-100">
+                                {item.notes || item.category_label}
+                              </p>
+                              <p className="text-[10px] text-slate-400">
+                                {item.category_label} • {item.wallet_label}
+                              </p>
+                            </div>
+                            <span
+                              className={`shrink-0 font-bold ${
+                                item.type === 'income'
+                                  ? 'text-emerald-600'
+                                  : 'text-rose-600'
+                              }`}
+                            >
+                              {item.type === 'income' ? '+' : '-'}
+                              {formatRupiah(item.amount)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleSaveAllMulti}
+                        disabled={isSavingBulk}
+                        className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 py-2 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-60"
+                      >
+                        {isSavingBulk ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <span>
+                            Simpan Semua ({multiParsedItems.length} Transaksi)
+                          </span>
+                        )}
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 

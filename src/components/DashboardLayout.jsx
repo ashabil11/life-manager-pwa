@@ -4,6 +4,7 @@ import {
   Bell,
   BellOff,
   CalendarCheck,
+  Home,
   Info,
   Loader2,
   LogOut,
@@ -26,11 +27,13 @@ import { supabase } from '../lib/supabase'
 import AgendaTab from './AgendaTab'
 import AnalysisTab from './AnalysisTab'
 import FinanceTab from './FinanceTab'
+import HomeTab from './HomeTab'
 import PlanningTab from './PlanningTab'
 import ServiceTab from './ServiceTab'
 import TransactionModal from './TransactionModal'
 
 const NAV_TABS = [
+  { id: 'beranda', label: 'Beranda', icon: Home },
   { id: 'keuangan', label: 'Keuangan', icon: Wallet },
   { id: 'rencana', label: 'Rencana', icon: Target },
   { id: 'agenda', label: 'Agenda', icon: CalendarCheck },
@@ -39,7 +42,7 @@ const NAV_TABS = [
 ]
 
 export default function DashboardLayout({ session }) {
-  const [activeTab, setActiveTab] = useState('keuangan')
+  const [activeTab, setActiveTab] = useState('beranda')
   const [isLoggingOut, setIsLoggingOut] = useState(false)
   const [logoutError, setLogoutError] = useState('')
   const [isQuickAddOpen, setIsQuickAddOpen] = useState(false)
@@ -415,6 +418,16 @@ export default function DashboardLayout({ session }) {
             </div>
           )}
 
+          {activeTab === 'beranda' && (
+            <HomeTab
+              userId={userId}
+              refreshKey={financeRefreshKey}
+              hideBalances={hideBalances}
+              onToggleHideBalances={toggleHideBalances}
+              onNavigateTab={setActiveTab}
+              onFinanceChanged={() => setFinanceRefreshKey((k) => k + 1)}
+            />
+          )}
           {activeTab === 'keuangan' && (
             <FinanceTab
               userId={userId}
@@ -466,7 +479,7 @@ export default function DashboardLayout({ session }) {
           className="fixed bottom-0 inset-x-0 z-30 md:hidden"
         >
           <div className="w-full border-t border-slate-200/80 bg-white/95 backdrop-blur-md transition-colors duration-200 safe-area-bottom dark:border-slate-800 dark:bg-slate-900/95">
-            <ul className="grid grid-cols-5 px-1 pt-2">
+            <ul className="grid grid-cols-6 px-1 pt-2">
               {NAV_TABS.map((tab) => {
                 const Icon = tab.icon
                 const isActive = activeTab === tab.id
