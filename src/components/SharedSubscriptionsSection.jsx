@@ -15,9 +15,14 @@ import {
   Trash2,
   UserPlus,
   Users,
+  Wallet,
   X,
 } from 'lucide-react'
-import { formatRupiah } from '../lib/format'
+import {
+  formatRupiah,
+  getTodayDateString,
+  parseTransferDescription,
+} from '../lib/format'
 import {
   applyWorkspaceScope,
   getWorkspaceFields,
@@ -30,6 +35,7 @@ import SubscriptionIcon, {
   detectSubscriptionIcon,
   resolveSubscriptionIconKey,
 } from './SubscriptionIcon'
+import WalletIcon from './WalletIcon'
 
 const CHAT_PRESETS = {
   santai: {
@@ -167,12 +173,17 @@ export default function SharedSubscriptionsSection({
   userId,
   refreshKey = 0,
   hideBalances = false,
+  onFinanceChanged,
 }) {
   const { activeWorkspace } = useWorkspace()
   const [billingMonth, setBillingMonth] = useState(getCurrentMonthKey)
   const [subscriptions, setSubscriptions] = useState([])
   const [members, setMembers] = useState([])
   const [payments, setPayments] = useState([])
+  const [billPayments, setBillPayments] = useState([])
+  const [wallets, setWallets] = useState([])
+  const [categories, setCategories] = useState([])
+  const [walletBalances, setWalletBalances] = useState(() => new Map())
 
   const [isLoading, setIsLoading] = useState(true)
   const [errorMessage, setErrorMessage] = useState('')
@@ -192,6 +203,7 @@ export default function SharedSubscriptionsSection({
   const [subIcon, setSubIcon] = useState('subscription')
   const [subIconManual, setSubIconManual] = useState(false)
   const [subIconCategory, setSubIconCategory] = useState('all')
+  const [subDefaultWalletId, setSubDefaultWalletId] = useState('')
   const [isSavingSub, setIsSavingSub] = useState(false)
 
   // Modal Tambah/Edit Anggota
@@ -201,6 +213,16 @@ export default function SharedSubscriptionsSection({
   const [memberWhatsapp, setMemberWhatsapp] = useState('')
   const [memberShareAmount, setMemberShareAmount] = useState('')
   const [isSavingMember, setIsSavingMember] = useState(false)
+
+  // Modal Catat ke Transaksi (Pemasukan Anggota / Bayar Tagihan Layanan)
+  const [txModalContext, setTxModalContext] = useState(null)
+  // { mode: 'member_income' | 'bill_expense', sub, member?, payment? }
+  const [txWalletId, setTxWalletId] = useState('')
+  const [txAmount, setTxAmount] = useState('')
+  const [txCategoryId, setTxCategoryId] = useState('')
+  const [txNotes, setTxNotes] = useState('')
+  const [txDate, setTxDate] = useState(getTodayDateString)
+  const [isSavingTx, setIsSavingTx] = useState(false)
 
   const currentMonthKey = useMemo(() => getCurrentMonthKey(), [])
   const todayDayOfMonth = new Date().getDate()
@@ -217,24 +239,78 @@ export default function SharedSubscriptionsSection({
     if (!supabase || !userId) return
     setErrorMessage('')
     try {
-      const subsRes = await applyWorkspaceScope(
-        supabase.from('shared_subscriptions').select('*'),
-        userId,
-        activeWorkspace,
-      ).order('billing_day', { ascending: true })
+      const [subsRes, walletsRes, categoriesRes, txRes] = await Promise.all([
+        applyWorkspaceScope(
+          supabase.from('shared_subscriptions').select('*'),
+          userId,
+          activeWorkspace,
+        ).order('billing_day', { ascending: true }),
+        applyWorkspaceScope(
+          supabase
+            .from('wallets')
+            .select('id, name, initial_balance, is_archived, icon'),
+          userId,
+          activeWorkspace,
+        ).order('created_at', { ascending: true }),
+        supabase
+          .from('categories')
+          .select('id, name, type')
+          .order('created_at', { ascending: true }),
+        applyWorkspaceScope(
+          supabase
+            .from('transactions')
+            .select('wallet_id, type, amount, description'),
+          userId,
+          activeWorkspace,
+        ),
+      ])
 
       if (subsRes.error) throw subsRes.error
+      if (walletsRes.error) throw walletsRes.error
+      if (categoriesRes.error) throw categoriesRes.error
+
+      const activeWallets = (walletsRes.data || []).filter(
+        (w) => !w.is_archived,
+      )
+      setWallets(activeWallets)
+      setCategories(categoriesRes.data || [])
+
+      // Hitung saldo dompet terkini
+      const balMap = new Map()
+      for (const w of walletsRes.data || []) {
+        balMap.set(w.id, Number(w.initial_balance) || 0)
+      }
+      for (const tx of txRes.data || []) {
+        const amt = Number(tx.amount) || 0
+        if (tx.type === 'income') {
+          balMap.set(tx.wallet_id, (balMap.get(tx.wallet_id) || 0) + amt)
+        } else if (tx.type === 'expense') {
+          balMap.set(tx.wallet_id, (balMap.get(tx.wallet_id) || 0) - amt)
+        } else if (tx.type === 'transfer') {
+          const parsed = parseTransferDescription(tx.description)
+          balMap.set(tx.wallet_id, (balMap.get(tx.wallet_id) || 0) - amt)
+          if (parsed?.toWalletId) {
+            balMap.set(
+              parsed.toWalletId,
+              (balMap.get(parsed.toWalletId) || 0) + amt,
+            )
+          }
+        }
+      }
+      setWalletBalances(balMap)
+
       const subsList = subsRes.data || []
       setSubscriptions(subsList)
 
       if (subsList.length === 0) {
         setMembers([])
         setPayments([])
+        setBillPayments([])
         return
       }
 
       const subIds = subsList.map((s) => s.id)
-      const [membersRes, paymentsRes] = await Promise.all([
+      const [membersRes, paymentsRes, billPaymentsRes] = await Promise.all([
         supabase
           .from('shared_subscription_members')
           .select('*')
@@ -245,13 +321,20 @@ export default function SharedSubscriptionsSection({
           .select('*')
           .in('subscription_id', subIds)
           .eq('billing_month', billingMonth),
+        supabase
+          .from('shared_subscription_bill_payments')
+          .select('*')
+          .in('subscription_id', subIds)
+          .eq('billing_month', billingMonth),
       ])
 
       if (membersRes.error) throw membersRes.error
       if (paymentsRes.error) throw paymentsRes.error
+      if (billPaymentsRes.error) throw billPaymentsRes.error
 
       setMembers(membersRes.data || [])
       setPayments(paymentsRes.data || [])
+      setBillPayments(billPaymentsRes.data || [])
     } catch (err) {
       setErrorMessage(
         err?.message || 'Gagal memuat data patungan langganan bersama.',
@@ -283,12 +366,169 @@ export default function SharedSubscriptionsSection({
     return map
   }, [payments])
 
+  const billPaymentBySubId = useMemo(() => {
+    const map = {}
+    for (const bp of billPayments) {
+      map[bp.subscription_id] = bp
+    }
+    return map
+  }, [billPayments])
+
   const copyToClipboard = async (text, successMsg) => {
     try {
       await navigator.clipboard.writeText(text)
       showToast(successMsg)
     } catch {
       setErrorMessage('Gagal menyalin ke clipboard.')
+    }
+  }
+
+  // --- Catat ke Transaksi (Pemasukan Anggota / Pengeluaran Tagihan) ---
+  const pickDefaultCategoryId = (type, preferredKeywords = []) => {
+    const typed = categories.filter((c) => c.type === type)
+    if (typed.length === 0) return ''
+    for (const kw of preferredKeywords) {
+      const found = typed.find((c) =>
+        (c.name || '').toLowerCase().includes(kw),
+      )
+      if (found) return found.id
+    }
+    return typed[0].id
+  }
+
+  const openRecordMemberIncomeModal = (sub, member, payment) => {
+    const defaultWallet =
+      wallets.find((w) => w.id === sub.default_wallet_id)?.id ||
+      wallets[0]?.id ||
+      ''
+    const bulanLabel = formatMonthLabel(billingMonth)
+    setTxModalContext({ mode: 'member_income', sub, member, payment })
+    setTxWalletId(defaultWallet)
+    setTxAmount(String(member.share_amount || ''))
+    setTxCategoryId(
+      pickDefaultCategoryId('income', ['patungan', 'tambahan', 'bonus', 'lain']),
+    )
+    setTxNotes(`Patungan ${sub.name} - ${member.member_name} (${bulanLabel})`)
+    setTxDate(getTodayDateString())
+  }
+
+  const openPayBillModal = (sub) => {
+    const defaultWallet =
+      wallets.find((w) => w.id === sub.default_wallet_id)?.id ||
+      wallets[0]?.id ||
+      ''
+    const bulanLabel = formatMonthLabel(billingMonth)
+    setTxModalContext({ mode: 'bill_expense', sub })
+    setTxWalletId(defaultWallet)
+    setTxAmount(String(sub.total_price || ''))
+    setTxCategoryId(
+      pickDefaultCategoryId('expense', [
+        'tagihan',
+        'langganan',
+        'hiburan',
+        'lain',
+      ]),
+    )
+    setTxNotes(`Bayar Tagihan ${sub.name} (${bulanLabel})`)
+    setTxDate(getTodayDateString())
+  }
+
+  const handleSaveTransaction = async (e) => {
+    e.preventDefault()
+    if (!supabase || !txModalContext || isSavingTx) return
+    const amountNum = Number(txAmount)
+    if (!txWalletId) {
+      setErrorMessage('Pilih dompet terlebih dahulu.')
+      return
+    }
+    if (!amountNum || amountNum <= 0) {
+      setErrorMessage('Nominal transaksi harus lebih dari 0.')
+      return
+    }
+
+    setIsSavingTx(true)
+    setErrorMessage('')
+    try {
+      const isIncome = txModalContext.mode === 'member_income'
+      const txType = isIncome ? 'income' : 'expense'
+
+      // Pastikan category_id valid (jika belum ada kategori, buat otomatis)
+      let resolvedCatId = txCategoryId
+      if (!resolvedCatId) {
+        const fallbackName = isIncome ? 'Patungan' : 'Tagihan'
+        const { data: newCat, error: catErr } = await supabase
+          .from('categories')
+          .insert({ user_id: userId, name: fallbackName, type: txType })
+          .select('id')
+          .single()
+        if (catErr) throw catErr
+        resolvedCatId = newCat.id
+      }
+
+      const { data: insertedTx, error: txErr } = await supabase
+        .from('transactions')
+        .insert({
+          user_id: userId,
+          wallet_id: txWalletId,
+          category_id: resolvedCatId,
+          type: txType,
+          amount: amountNum,
+          transaction_date: txDate || getTodayDateString(),
+          description: txNotes.trim() || null,
+          ...getWorkspaceFields(activeWorkspace, true),
+        })
+        .select('id')
+        .single()
+
+      if (txErr) throw txErr
+
+      if (isIncome && txModalContext.payment?.id) {
+        const { error: payErr } = await supabase
+          .from('shared_subscription_payments')
+          .update({ transaction_id: insertedTx.id })
+          .eq('id', txModalContext.payment.id)
+        if (payErr) throw payErr
+      } else if (!isIncome) {
+        const { error: bpErr } = await supabase
+          .from('shared_subscription_bill_payments')
+          .insert({
+            subscription_id: txModalContext.sub.id,
+            billing_month: billingMonth,
+            transaction_id: insertedTx.id,
+            paid_at: new Date().toISOString(),
+          })
+        if (bpErr) throw bpErr
+      }
+
+      // Notifikasi Ruang Bersama (non-blocking) jika sedang di Ruang Bersama
+      if (activeWorkspace?.id) {
+        fetch('/api/notify-workspace', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            workspaceId: activeWorkspace.id,
+            actorName: activeWorkspace.display_name || 'Anggota',
+            type: txType,
+            amount: amountNum,
+            description: txNotes.trim(),
+          }),
+        }).catch(() => {})
+      }
+
+      setTxModalContext(null)
+      showToast(
+        isIncome
+          ? 'Pemasukan patungan berhasil dicatat ke dompet!'
+          : 'Pembayaran tagihan berhasil dicatat ke dompet!',
+      )
+      onFinanceChanged?.()
+      await fetchData()
+    } catch (err) {
+      setErrorMessage(
+        err?.message || 'Gagal mencatat transaksi ke dompet.',
+      )
+    } finally {
+      setIsSavingTx(false)
     }
   }
 
@@ -303,6 +543,7 @@ export default function SharedSubscriptionsSection({
     setSubIcon('subscription')
     setSubIconManual(false)
     setSubIconCategory('all')
+    setSubDefaultWalletId(wallets[0]?.id || '')
     setIsSubModalOpen(true)
   }
 
@@ -316,6 +557,7 @@ export default function SharedSubscriptionsSection({
     setSubIcon(resolveSubscriptionIconKey(sub.icon, sub.name))
     setSubIconManual(Boolean(sub.icon && sub.icon !== 'subscription'))
     setSubIconCategory('all')
+    setSubDefaultWalletId(sub.default_wallet_id || '')
     setIsSubModalOpen(true)
   }
 
@@ -338,6 +580,7 @@ export default function SharedSubscriptionsSection({
         payment_info: subPaymentInfo.trim() || null,
         chat_template: subChatTemplate.trim() || DEFAULT_CHAT_TEMPLATE,
         icon: subIcon || detectSubscriptionIcon(subName.trim()),
+        default_wallet_id: subDefaultWalletId || null,
       }
       if (editingSub) {
         const { error } = await supabase
@@ -828,6 +1071,22 @@ export default function SharedSubscriptionsSection({
                       </button>
                     </>
                   )}
+
+                  {billPaymentBySubId[sub.id] ? (
+                    <span className="inline-flex items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      <span>Tagihan Bulan Ini Dibayar &amp; Tercatat</span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => openPayBillModal(sub)}
+                      className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-slate-800 dark:bg-sky-600 dark:hover:bg-sky-500"
+                    >
+                      <Wallet className="h-3.5 w-3.5" />
+                      <span>Bayar Tagihan &amp; Catat</span>
+                    </button>
+                  )}
                 </div>
 
                 {/* Pemilih Gaya Chat Cepat */}
@@ -931,7 +1190,29 @@ export default function SharedSubscriptionsSection({
                           </div>
 
                           <div className="flex flex-wrap items-center justify-end gap-1.5">
-                            {!isPaid && (
+                            {isPaid ? (
+                              paymentByMemberId[member.id]?.transaction_id ? (
+                                <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-100 px-2 py-1 text-[11px] font-semibold text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+                                  <Check className="h-3 w-3" />
+                                  <span>Tercatat</span>
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openRecordMemberIncomeModal(
+                                      sub,
+                                      member,
+                                      paymentByMemberId[member.id],
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 transition hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/25"
+                                >
+                                  <Wallet className="h-3 w-3" />
+                                  <span>Catat ke Dompet</span>
+                                </button>
+                              )
+                            ) : (
                               <>
                                 <button
                                   type="button"
@@ -1145,6 +1426,38 @@ export default function SharedSubscriptionsSection({
                 />
               </div>
 
+              {wallets.length > 0 && (
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Dompet Default (Opsional)
+                  </label>
+                  <div className="flex items-center gap-2">
+                    {(() => {
+                      const sel = wallets.find(
+                        (w) => w.id === subDefaultWalletId,
+                      )
+                      return sel ? (
+                        <WalletIcon icon={sel.icon} name={sel.name} size="sm" />
+                      ) : (
+                        <WalletIcon icon="wallet" size="sm" />
+                      )
+                    })()}
+                    <select
+                      value={subDefaultWalletId}
+                      onChange={(e) => setSubDefaultWalletId(e.target.value)}
+                      className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-medium text-slate-900 outline-none focus:border-slate-900 focus:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                    >
+                      <option value="">— Pilih otomatis saat mencatat —</option>
+                      {wallets.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+
               <div>
                 <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
                   <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -1335,6 +1648,193 @@ export default function SharedSubscriptionsSection({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Catat ke Transaksi (Pemasukan Anggota / Bayar Tagihan Layanan) */}
+      {txModalContext && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+          onClick={() => setTxModalContext(null)}
+        >
+          <div
+            className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {(() => {
+              const isIncome = txModalContext.mode === 'member_income'
+              const filteredCats = categories.filter(
+                (c) => c.type === (isIncome ? 'income' : 'expense'),
+              )
+              const selectedWallet = wallets.find((w) => w.id === txWalletId)
+              const selectedWalletBal = selectedWallet
+                ? walletBalances.get(selectedWallet.id) ??
+                  (Number(selectedWallet.initial_balance) || 0)
+                : 0
+
+              return (
+                <>
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                        {isIncome
+                          ? 'Catat Pemasukan Patungan'
+                          : 'Bayar Tagihan & Catat'}
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {isIncome
+                          ? `${txModalContext.member?.member_name} • ${txModalContext.sub?.name}`
+                          : `${txModalContext.sub?.name} • ${formatMonthLabel(billingMonth)}`}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setTxModalContext(null)}
+                      className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  <form
+                    onSubmit={handleSaveTransaction}
+                    className="mt-4 space-y-3.5"
+                  >
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        {isIncome ? 'Dompet Tujuan' : 'Dompet Sumber'}
+                      </label>
+                      <div className="flex items-center gap-2">
+                        {selectedWallet ? (
+                          <WalletIcon
+                            icon={selectedWallet.icon}
+                            name={selectedWallet.name}
+                            size="sm"
+                          />
+                        ) : (
+                          <WalletIcon icon="wallet" size="sm" />
+                        )}
+                        <select
+                          required
+                          value={txWalletId}
+                          onChange={(e) => setTxWalletId(e.target.value)}
+                          className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-medium text-slate-900 outline-none focus:border-slate-900 focus:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                        >
+                          {wallets.length === 0 && (
+                            <option value="">Belum ada dompet aktif</option>
+                          )}
+                          {wallets.map((w) => {
+                            const bal =
+                              walletBalances.get(w.id) ??
+                              (Number(w.initial_balance) || 0)
+                            return (
+                              <option key={w.id} value={w.id}>
+                                {w.name} ({displayMoney(bal)})
+                              </option>
+                            )
+                          })}
+                        </select>
+                      </div>
+                      {selectedWallet && (
+                        <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                          Saldo saat ini: {displayMoney(selectedWalletBal)}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                          Nominal (Rp)
+                        </label>
+                        <input
+                          type="number"
+                          min="1"
+                          required
+                          value={txAmount}
+                          onChange={(e) => setTxAmount(e.target.value)}
+                          className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm font-semibold text-slate-900 outline-none focus:border-slate-900 focus:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                          Tanggal
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          value={txDate}
+                          onChange={(e) => setTxDate(e.target.value)}
+                          className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-medium text-slate-900 outline-none focus:border-slate-900 focus:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        Kategori ({isIncome ? 'Pemasukan' : 'Pengeluaran'})
+                      </label>
+                      <select
+                        value={txCategoryId}
+                        onChange={(e) => setTxCategoryId(e.target.value)}
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-medium text-slate-900 outline-none focus:border-slate-900 focus:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                      >
+                        {filteredCats.length === 0 ? (
+                          <option value="">
+                            {isIncome ? 'Patungan (otomatis)' : 'Tagihan (otomatis)'}
+                          </option>
+                        ) : (
+                          filteredCats.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        Catatan
+                      </label>
+                      <input
+                        type="text"
+                        value={txNotes}
+                        onChange={(e) => setTxNotes(e.target.value)}
+                        className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-900 outline-none focus:border-slate-900 focus:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                      />
+                    </div>
+
+                    <div className="flex justify-end gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setTxModalContext(null)}
+                        className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                      >
+                        Batal
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={isSavingTx || wallets.length === 0}
+                        className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-white transition disabled:opacity-60 ${
+                          isIncome
+                            ? 'bg-emerald-600 hover:bg-emerald-500'
+                            : 'bg-slate-900 hover:bg-slate-800 dark:bg-sky-600 dark:hover:bg-sky-500'
+                        }`}
+                      >
+                        {isSavingTx && (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        )}
+                        <span>
+                          {isIncome ? 'Catat Pemasukan' : 'Bayar & Catat'}
+                        </span>
+                      </button>
+                    </div>
+                  </form>
+                </>
+              )
+            })()}
           </div>
         </div>
       )}

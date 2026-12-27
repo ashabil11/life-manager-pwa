@@ -1294,6 +1294,7 @@ export default function PlanningTab({
           userId={userId}
           refreshKey={refreshKey}
           hideBalances={hideBalances}
+          onFinanceChanged={onFinanceChanged}
         />
       )}
 
