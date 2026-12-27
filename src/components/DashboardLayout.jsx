@@ -31,6 +31,7 @@ import {
 import {
   clearPinConfig,
   getPinConfig,
+  isPinBypassActive,
   markLastActive,
   shouldAutoLockAfterInactivity,
 } from '../lib/security'
