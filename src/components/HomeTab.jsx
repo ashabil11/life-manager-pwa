@@ -34,6 +34,7 @@ import {
   useWorkspace,
 } from '../context/WorkspaceContext'
 import { supabase } from '../lib/supabase'
+import SubscriptionIcon from './SubscriptionIcon'
 
 export default function HomeTab({
   userId,
@@ -742,17 +743,24 @@ export default function HomeTab({
                   key={sub.id}
                   className="flex items-center justify-between gap-2 rounded-xl bg-white/90 px-3 py-2 text-xs dark:bg-slate-900/80"
                 >
-                  <div className="min-w-0">
-                    <p className="truncate font-semibold text-slate-900 dark:text-white">
-                      {sub.name}
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {diff < 0
-                        ? `Lewat jatuh tempo (tgl ${sub.billing_day})`
-                        : diff === 0
-                          ? 'Jatuh tempo hari ini'
-                          : `H-${diff} (tgl ${sub.billing_day})`}
-                    </p>
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <SubscriptionIcon
+                      icon={sub.icon}
+                      name={sub.name}
+                      size="sm"
+                    />
+                    <div className="min-w-0">
+                      <p className="truncate font-semibold text-slate-900 dark:text-white">
+                        {sub.name}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {diff < 0
+                          ? `Lewat jatuh tempo (tgl ${sub.billing_day})`
+                          : diff === 0
+                            ? 'Jatuh tempo hari ini'
+                            : `H-${diff} (tgl ${sub.billing_day})`}
+                      </p>
+                    </div>
                   </div>
                   <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">
                     {sub.unpaidCount} belum bayar

@@ -24,6 +24,12 @@ import {
   useWorkspace,
 } from '../context/WorkspaceContext'
 import { supabase } from '../lib/supabase'
+import SubscriptionIcon, {
+  SUBSCRIPTION_ICON_CATEGORIES,
+  SUBSCRIPTION_ICON_PRESETS,
+  detectSubscriptionIcon,
+  resolveSubscriptionIconKey,
+} from './SubscriptionIcon'
 
 const CHAT_PRESETS = {
   santai: {
@@ -183,6 +189,9 @@ export default function SharedSubscriptionsSection({
   const [subDueDay, setSubDueDay] = useState('1')
   const [subPaymentInfo, setSubPaymentInfo] = useState('')
   const [subChatTemplate, setSubChatTemplate] = useState(DEFAULT_CHAT_TEMPLATE)
+  const [subIcon, setSubIcon] = useState('subscription')
+  const [subIconManual, setSubIconManual] = useState(false)
+  const [subIconCategory, setSubIconCategory] = useState('all')
   const [isSavingSub, setIsSavingSub] = useState(false)
 
   // Modal Tambah/Edit Anggota
@@ -291,6 +300,9 @@ export default function SharedSubscriptionsSection({
     setSubDueDay('1')
     setSubPaymentInfo('')
     setSubChatTemplate(DEFAULT_CHAT_TEMPLATE)
+    setSubIcon('subscription')
+    setSubIconManual(false)
+    setSubIconCategory('all')
     setIsSubModalOpen(true)
   }
 
@@ -301,6 +313,9 @@ export default function SharedSubscriptionsSection({
     setSubDueDay(String(sub.billing_day || 1))
     setSubPaymentInfo(sub.payment_info || '')
     setSubChatTemplate(sub.chat_template || DEFAULT_CHAT_TEMPLATE)
+    setSubIcon(resolveSubscriptionIconKey(sub.icon, sub.name))
+    setSubIconManual(Boolean(sub.icon && sub.icon !== 'subscription'))
+    setSubIconCategory('all')
     setIsSubModalOpen(true)
   }
 
@@ -322,6 +337,7 @@ export default function SharedSubscriptionsSection({
         billing_day: dueDay,
         payment_info: subPaymentInfo.trim() || null,
         chat_template: subChatTemplate.trim() || DEFAULT_CHAT_TEMPLATE,
+        icon: subIcon || detectSubscriptionIcon(subName.trim()),
       }
       if (editingSub) {
         const { error } = await supabase
@@ -693,21 +709,30 @@ export default function SharedSubscriptionsSection({
               >
                 {/* Header Kartu */}
                 <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="truncate text-base font-bold text-slate-900 dark:text-white">
-                        {sub.name}
-                      </h3>
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${badge.className}`}
-                      >
-                        {badge.label}
-                      </span>
+                  <div className="flex min-w-0 items-start gap-3">
+                    <SubscriptionIcon
+                      icon={sub.icon}
+                      name={sub.name}
+                      size="md"
+                      className="mt-0.5"
+                    />
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="truncate text-base font-bold text-slate-900 dark:text-white">
+                          {sub.name}
+                        </h3>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${badge.className}`}
+                        >
+                          {badge.label}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                        Total {displayMoney(totalTarget)}/bulan • Jatuh tempo
+                        tgl {sub.billing_day || 1} (
+                        {formatMonthLabel(billingMonth)})
+                      </p>
                     </div>
-                    <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-                      Total {displayMoney(totalTarget)}/bulan • Jatuh tempo tgl{' '}
-                      {sub.billing_day || 1} ({formatMonthLabel(billingMonth)})
-                    </p>
                   </div>
 
                   <div className="flex shrink-0 items-center gap-1">
@@ -996,14 +1021,84 @@ export default function SharedSubscriptionsSection({
                 <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
                   Nama Layanan
                 </label>
-                <input
-                  type="text"
-                  required
-                  value={subName}
-                  onChange={(e) => setSubName(e.target.value)}
-                  placeholder="Contoh: YouTube Premium Family"
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-slate-900 focus:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                />
+                <div className="flex items-center gap-2.5">
+                  <SubscriptionIcon
+                    icon={subIcon}
+                    name={subName}
+                    size="lg"
+                  />
+                  <input
+                    type="text"
+                    required
+                    value={subName}
+                    onChange={(e) => {
+                      const val = e.target.value
+                      setSubName(val)
+                      if (!subIconManual) {
+                        setSubIcon(detectSubscriptionIcon(val))
+                      }
+                    }}
+                    placeholder="Contoh: YouTube Premium Family"
+                    className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-slate-900 focus:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+
+              {/* Pilih Ikon Layanan */}
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Pilih Ikon Layanan
+                </label>
+                <div className="mb-2 flex flex-wrap gap-1">
+                  {SUBSCRIPTION_ICON_CATEGORIES.map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setSubIconCategory(cat.id)}
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+                        subIconCategory === cat.id
+                          ? 'bg-slate-900 text-white dark:bg-emerald-600 dark:text-white'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      {cat.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="grid max-h-40 grid-cols-4 gap-2 overflow-y-auto rounded-2xl border border-slate-200/80 bg-slate-50/70 p-2 sm:grid-cols-5 dark:border-slate-700/80 dark:bg-slate-800/50">
+                  {SUBSCRIPTION_ICON_PRESETS.filter(
+                    (p) =>
+                      subIconCategory === 'all' ||
+                      p.category === subIconCategory,
+                  ).map((preset) => {
+                    const isSelected = subIcon === preset.key
+                    return (
+                      <button
+                        key={preset.key}
+                        type="button"
+                        onClick={() => {
+                          setSubIcon(preset.key)
+                          setSubIconManual(true)
+                        }}
+                        className={`relative flex flex-col items-center gap-1 rounded-xl border p-2 transition ${
+                          isSelected
+                            ? 'border-emerald-500 bg-emerald-50/80 ring-1 ring-emerald-500 dark:border-emerald-500 dark:bg-emerald-500/15'
+                            : 'border-transparent bg-white hover:border-slate-200 dark:bg-slate-900/80 dark:hover:border-slate-700'
+                        }`}
+                      >
+                        {isSelected && (
+                          <span className="absolute top-1 right-1 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-emerald-500 text-white">
+                            <Check className="h-2.5 w-2.5" strokeWidth={3} />
+                          </span>
+                        )}
+                        <SubscriptionIcon icon={preset.key} size="md" />
+                        <span className="w-full truncate text-center text-[10px] font-medium text-slate-700 dark:text-slate-300">
+                          {preset.label}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
