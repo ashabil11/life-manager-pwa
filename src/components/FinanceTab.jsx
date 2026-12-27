@@ -6,6 +6,7 @@ import {
   ArrowDownLeft,
   ArrowLeftRight,
   ArrowUpRight,
+  Check,
   Download,
   Edit3,
   Eye,
@@ -39,6 +40,12 @@ import {
 import { generateMonthlyPdfReport } from '../lib/pdfReport'
 import { supabase } from '../lib/supabase'
 import TransactionModal from './TransactionModal'
+import WalletIcon, {
+  WALLET_ICON_CATEGORIES,
+  WALLET_ICON_PRESETS,
+  detectWalletIcon,
+  resolveWalletIconKey,
+} from './WalletIcon'
 
 const DEFAULT_WALLETS = [
   { name: 'Cash', initial_balance: 0 },
@@ -109,6 +116,9 @@ export default function FinanceTab({
   const [editingWallet, setEditingWallet] = useState(null)
   const [walletName, setWalletName] = useState('')
   const [walletInitialBalance, setWalletInitialBalance] = useState('0')
+  const [walletIcon, setWalletIcon] = useState('wallet')
+  const [walletIconManual, setWalletIconManual] = useState(false)
+  const [walletIconCategory, setWalletIconCategory] = useState('all')
   const [isSavingWallet, setIsSavingWallet] = useState(false)
   const [showArchivedWallets, setShowArchivedWallets] = useState(false)
 
@@ -521,6 +531,9 @@ export default function FinanceTab({
     setEditingWallet(null)
     setWalletName('')
     setWalletInitialBalance('0')
+    setWalletIcon('wallet')
+    setWalletIconManual(false)
+    setWalletIconCategory('all')
     setIsWalletModalOpen(true)
   }
 
@@ -528,6 +541,9 @@ export default function FinanceTab({
     setEditingWallet(wallet)
     setWalletName(wallet.name || '')
     setWalletInitialBalance(String(wallet.initial_balance ?? 0))
+    setWalletIcon(resolveWalletIconKey(wallet.icon, wallet.name))
+    setWalletIconManual(Boolean(wallet.icon && wallet.icon !== 'wallet'))
+    setWalletIconCategory('all')
     setIsWalletModalOpen(true)
   }
 
@@ -544,12 +560,14 @@ export default function FinanceTab({
     setErrorMessage('')
     try {
       const numericInitial = Number(walletInitialBalance) || 0
+      const resolvedIcon = walletIcon || detectWalletIcon(trimmedName)
       if (editingWallet) {
         const { error } = await supabase
           .from('wallets')
           .update({
             name: trimmedName,
             initial_balance: numericInitial,
+            icon: resolvedIcon,
           })
           .eq('id', editingWallet.id)
         if (error) throw error
@@ -558,6 +576,7 @@ export default function FinanceTab({
           user_id: userId,
           name: trimmedName,
           initial_balance: numericInitial,
+          icon: resolvedIcon,
           ...getWorkspaceFields(activeWorkspace),
         })
         if (error) throw error
@@ -904,9 +923,11 @@ export default function FinanceTab({
                           }`}
                         >
                           <div className="flex min-w-0 items-center gap-3">
-                            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700">
-                              <Wallet className="h-4 w-4" />
-                            </div>
+                            <WalletIcon
+                              icon={wallet.icon}
+                              name={wallet.name}
+                              size="md"
+                            />
                             <div className="min-w-0">
                               <div className="flex items-center gap-1.5">
                                 <p className="truncate text-xs font-medium text-slate-500">
@@ -1158,13 +1179,23 @@ export default function FinanceTab({
                           {noteText}
                         </p>
                       )}
-                      <p className="mt-0.5 text-[11px] text-slate-400">
-                        {formatShortDate(tx.transaction_date)}
-                        {!isTransfer ? ` • ${wallet?.name || 'Dompet'}` : ''}
-                        {activeWorkspace && tx.created_by_name
-                          ? ` • oleh ${tx.created_by_name}`
-                          : ''}
-                      </p>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                        <span>{formatShortDate(tx.transaction_date)}</span>
+                        {!isTransfer && wallet && (
+                          <span className="inline-flex items-center gap-1">
+                            <span>•</span>
+                            <WalletIcon
+                              icon={wallet.icon}
+                              name={wallet.name}
+                              size="xs"
+                            />
+                            <span>{wallet.name}</span>
+                          </span>
+                        )}
+                        {activeWorkspace && tx.created_by_name ? (
+                          <span>• oleh {tx.created_by_name}</span>
+                        ) : null}
+                      </div>
                     </div>
                   </div>
 
@@ -1307,21 +1338,91 @@ export default function FinanceTab({
 
             <form onSubmit={handleSaveWallet} className="mt-4 space-y-3.5">
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
                   Nama Dompet
                 </label>
-                <input
-                  type="text"
-                  required
-                  value={walletName}
-                  onChange={(e) => setWalletName(e.target.value)}
-                  placeholder="Contoh: BCA, GoPay, Cash"
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
-                />
+                <div className="flex items-center gap-2.5">
+                  <WalletIcon
+                    icon={walletIcon}
+                    name={walletName}
+                    size="lg"
+                  />
+                  <input
+                    type="text"
+                    required
+                    value={walletName}
+                    onChange={(e) => {
+                      const val = e.target.value
+                      setWalletName(val)
+                      if (!walletIconManual) {
+                        setWalletIcon(detectWalletIcon(val))
+                      }
+                    }}
+                    placeholder="Contoh: BCA, GoPay, Cash"
+                    className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+
+              {/* Pilih Ikon Dompet */}
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Pilih Ikon Dompet
+                </label>
+                <div className="mb-2 flex flex-wrap gap-1">
+                  {WALLET_ICON_CATEGORIES.map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setWalletIconCategory(cat.id)}
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+                        walletIconCategory === cat.id
+                          ? 'bg-slate-900 text-white dark:bg-emerald-600 dark:text-white'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                      }`}
+                    >
+                      {cat.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="grid max-h-44 grid-cols-4 gap-2 overflow-y-auto rounded-2xl border border-slate-200/80 bg-slate-50/70 p-2 sm:grid-cols-5 dark:border-slate-700/80 dark:bg-slate-800/50">
+                  {WALLET_ICON_PRESETS.filter(
+                    (p) =>
+                      walletIconCategory === 'all' ||
+                      p.category === walletIconCategory,
+                  ).map((preset) => {
+                    const isSelected = walletIcon === preset.key
+                    return (
+                      <button
+                        key={preset.key}
+                        type="button"
+                        onClick={() => {
+                          setWalletIcon(preset.key)
+                          setWalletIconManual(true)
+                        }}
+                        className={`relative flex flex-col items-center gap-1 rounded-xl border p-2 transition ${
+                          isSelected
+                            ? 'border-emerald-500 bg-emerald-50/80 ring-1 ring-emerald-500 dark:border-emerald-500 dark:bg-emerald-500/15'
+                            : 'border-transparent bg-white hover:border-slate-200 dark:bg-slate-900/80 dark:hover:border-slate-700'
+                        }`}
+                      >
+                        {isSelected && (
+                          <span className="absolute top-1 right-1 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-emerald-500 text-white">
+                            <Check className="h-2.5 w-2.5" strokeWidth={3} />
+                          </span>
+                        )}
+                        <WalletIcon icon={preset.key} size="md" />
+                        <span className="w-full truncate text-center text-[10px] font-medium text-slate-700 dark:text-slate-300">
+                          {preset.label}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
                   Saldo Awal (Rp)
                 </label>
                 <input
@@ -1331,7 +1432,7 @@ export default function FinanceTab({
                   value={walletInitialBalance}
                   onChange={(e) => setWalletInitialBalance(e.target.value)}
                   placeholder="0"
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                 />
               </div>
 

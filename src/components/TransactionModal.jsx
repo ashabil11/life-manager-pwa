@@ -28,6 +28,7 @@ import {
 } from '../context/WorkspaceContext'
 import { markPickerActive } from '../lib/security'
 import { supabase } from '../lib/supabase'
+import WalletIcon from './WalletIcon'
 
 export default function TransactionModal({
   isOpen,
@@ -111,7 +112,7 @@ export default function TransactionModal({
     setIsLoadingMeta(true)
     Promise.all([
       applyWorkspaceScope(
-        supabase.from('wallets').select('id, name, is_archived'),
+        supabase.from('wallets').select('id, name, is_archived, icon'),
         userId,
         activeWorkspace,
       ).order('created_at', { ascending: true }),
@@ -893,36 +894,52 @@ export default function TransactionModal({
                   <label className="mb-1 block text-xs font-semibold text-slate-600">
                     Dompet Asal
                   </label>
-                  <select
-                    required
-                    value={txWalletId}
-                    onChange={(e) => setTxWalletId(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-medium text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
-                  >
-                    {wallets.map((w) => (
-                      <option key={w.id} value={w.id}>
-                        {w.name}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="flex items-center gap-1.5">
+                    {(() => {
+                      const sel = wallets.find((w) => w.id === txWalletId)
+                      return sel ? (
+                        <WalletIcon icon={sel.icon} name={sel.name} size="sm" />
+                      ) : null
+                    })()}
+                    <select
+                      required
+                      value={txWalletId}
+                      onChange={(e) => setTxWalletId(e.target.value)}
+                      className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-medium text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
+                    >
+                      {wallets.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
 
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-600">
                     Dompet Tujuan
                   </label>
-                  <select
-                    required
-                    value={txDestWalletId}
-                    onChange={(e) => setTxDestWalletId(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-medium text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
-                  >
-                    {wallets.map((w) => (
-                      <option key={w.id} value={w.id}>
-                        {w.name}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="flex items-center gap-1.5">
+                    {(() => {
+                      const sel = wallets.find((w) => w.id === txDestWalletId)
+                      return sel ? (
+                        <WalletIcon icon={sel.icon} name={sel.name} size="sm" />
+                      ) : null
+                    })()}
+                    <select
+                      required
+                      value={txDestWalletId}
+                      onChange={(e) => setTxDestWalletId(e.target.value)}
+                      className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-medium text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
+                    >
+                      {wallets.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
               </div>
             ) : (
@@ -931,18 +948,26 @@ export default function TransactionModal({
                   <label className="mb-1 block text-xs font-semibold text-slate-600">
                     Dompet
                   </label>
-                  <select
-                    required
-                    value={txWalletId}
-                    onChange={(e) => setTxWalletId(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-medium text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
-                  >
-                    {wallets.map((w) => (
-                      <option key={w.id} value={w.id}>
-                        {w.name}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="flex items-center gap-1.5">
+                    {(() => {
+                      const sel = wallets.find((w) => w.id === txWalletId)
+                      return sel ? (
+                        <WalletIcon icon={sel.icon} name={sel.name} size="sm" />
+                      ) : null
+                    })()}
+                    <select
+                      required
+                      value={txWalletId}
+                      onChange={(e) => setTxWalletId(e.target.value)}
+                      className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-medium text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
+                    >
+                      {wallets.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
 
                 <div>

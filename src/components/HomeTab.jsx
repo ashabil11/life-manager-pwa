@@ -108,7 +108,7 @@ export default function HomeTab({
         applyWorkspaceScope(
           supabase
             .from('wallets')
-            .select('id, name, initial_balance, is_archived'),
+            .select('id, name, initial_balance, is_archived, icon'),
           userId,
           activeWorkspace,
         ).order('created_at', { ascending: true }),
