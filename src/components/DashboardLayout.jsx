@@ -117,7 +117,12 @@ export default function DashboardLayout({
 
   // Kunci PIN Aplikasi & Pengaturan Keamanan/Data
   const [pinConfig, setPinConfig] = useState(() => getPinConfig())
-  const [isLocked, setIsLocked] = useState(() => getPinConfig().enabled)
+  const [isLocked, setIsLocked] = useState(() => {
+    const cfg = getPinConfig()
+    if (!cfg.enabled) return false
+    if (isPinBypassActive()) return false
+    return true
+  })
   const [isSecurityModalOpen, setIsSecurityModalOpen] = useState(false)
 
   useEffect(() => {
@@ -130,6 +135,10 @@ export default function DashboardLayout({
       if (!isLocked) markLastActive()
     }
     const handleVisibility = () => {
+      if (isPinBypassActive()) {
+        markLastActive()
+        return
+      }
       if (
         document.visibilityState === 'visible' &&
         shouldAutoLockAfterInactivity(pinConfig.autoLockMode)
@@ -143,6 +152,10 @@ export default function DashboardLayout({
     document.addEventListener('visibilitychange', handleVisibility)
 
     const interval = setInterval(() => {
+      if (isPinBypassActive()) {
+        markLastActive()
+        return
+      }
       if (!isLocked && shouldAutoLockAfterInactivity(pinConfig.autoLockMode)) {
         setIsLocked(true)
       }

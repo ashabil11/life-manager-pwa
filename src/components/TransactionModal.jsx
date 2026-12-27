@@ -26,6 +26,7 @@ import {
   getWorkspaceFields,
   useWorkspace,
 } from '../context/WorkspaceContext'
+import { markPickerActive } from '../lib/security'
 import { supabase } from '../lib/supabase'
 
 export default function TransactionModal({
@@ -732,6 +733,7 @@ export default function TransactionModal({
                         accept="image/*"
                         capture="environment"
                         disabled={isScanning || isSaving}
+                        onClick={() => markPickerActive()}
                         onChange={handleScanReceipt}
                         className="hidden"
                       />
@@ -745,6 +747,7 @@ export default function TransactionModal({
                         type="file"
                         accept="image/*"
                         disabled={isScanning || isSaving}
+                        onClick={() => markPickerActive()}
                         onChange={handleScanReceipt}
                         className="hidden"
                       />

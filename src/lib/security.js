@@ -1,5 +1,6 @@
 const PIN_CONFIG_KEY = 'lm_pin_config'
 const LAST_ACTIVE_KEY = 'lm_last_active_at'
+const PIN_BYPASS_UNTIL_KEY = 'lm_pin_bypass_until'
 
 export async function hashPin(pin) {
   const clean = String(pin || '').trim()
@@ -59,6 +60,7 @@ export function clearPinConfig() {
   try {
     localStorage.removeItem(PIN_CONFIG_KEY)
     localStorage.removeItem(LAST_ACTIVE_KEY)
+    localStorage.removeItem(PIN_BYPASS_UNTIL_KEY)
   } catch {
     // ignore storage errors
   }
@@ -72,8 +74,39 @@ export function markLastActive() {
   }
 }
 
+export function markPickerActive(durationMs = 2 * 60 * 1000) {
+  try {
+    localStorage.setItem(PIN_BYPASS_UNTIL_KEY, String(Date.now() + durationMs))
+    markLastActive()
+  } catch {
+    // ignore
+  }
+}
+
+export function isPinBypassActive() {
+  try {
+    const raw = localStorage.getItem(PIN_BYPASS_UNTIL_KEY)
+    if (!raw) return false
+    const until = Number(raw)
+    if (Date.now() < until) return true
+    localStorage.removeItem(PIN_BYPASS_UNTIL_KEY)
+    return false
+  } catch {
+    return false
+  }
+}
+
+export function clearPinBypass() {
+  try {
+    localStorage.removeItem(PIN_BYPASS_UNTIL_KEY)
+  } catch {
+    // ignore
+  }
+}
+
 export function shouldAutoLockAfterInactivity(autoLockMode) {
   if (autoLockMode !== '5min') return false
+  if (isPinBypassActive()) return false
   try {
     const raw = localStorage.getItem(LAST_ACTIVE_KEY)
     if (!raw) return false
