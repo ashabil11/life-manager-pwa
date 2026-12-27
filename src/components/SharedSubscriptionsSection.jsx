@@ -25,11 +25,35 @@ import {
 } from '../context/WorkspaceContext'
 import { supabase } from '../lib/supabase'
 
-const DEFAULT_CHAT_TEMPLATE = `Halo {nama}! 👋
-Pengingat iuran patungan *{layanan}* bulan *{bulan}* sebesar *{nominal}*.
-Jatuh tempo: tanggal {tanggal}.
-Pembayaran ke: {rekening}
-Terima kasih! 🙏`
+const CHAT_PRESETS = {
+  santai: {
+    label: 'Santai',
+    emoji: '😊',
+    template:
+      'Halo {nama}! Udah masuk waktunya patungan {layanan} bulan {bulan} nih 😄 Totalnya Rp {nominal}, jatuh tempo tgl {tanggal}. Boleh langsung transfer ke {rekening} ya. Makasih banyak!',
+  },
+  sopan: {
+    label: 'Sopan',
+    emoji: '🙏',
+    template:
+      'Halo {nama}, izin mengingatkan untuk iuran patungan {layanan} bulan {bulan} sebesar Rp {nominal} (jatuh tempo tanggal {tanggal}). Pembayaran dapat ditransfer ke {rekening}. Terima kasih banyak atas kerja samanya 🙏',
+  },
+  bercanda: {
+    label: 'Bercanda',
+    emoji: '😂',
+    template:
+      'Pssst {nama}! Iklan {layanan} udah ngintip-ngintip nih 👀 Biar tetep bebas iklan di bulan {bulan}, yuk setor patungan Rp {nominal} sebelum tgl {tanggal} ke {rekening} 😂 Makasih ya bosku!',
+  },
+}
+
+const CARD_STYLE_OPTIONS = [
+  { id: 'default', label: 'Default' },
+  { id: 'santai', label: 'Santai' },
+  { id: 'sopan', label: 'Sopan' },
+  { id: 'bercanda', label: 'Bercanda' },
+]
+
+const DEFAULT_CHAT_TEMPLATE = CHAT_PRESETS.santai.template
 
 const TEMPLATE_VARS = [
   '{nama}',
@@ -71,10 +95,17 @@ function normalizeWhatsAppNumber(raw) {
   return digits
 }
 
-function buildPersonalMessage(sub, member, billingMonth) {
-  const template = sub.chat_template?.trim() || DEFAULT_CHAT_TEMPLATE
+function buildPersonalMessage(
+  sub,
+  member,
+  billingMonth,
+  styleKey = 'default',
+) {
+  const presetTemplate = CHAT_PRESETS[styleKey]?.template
+  const template =
+    presetTemplate || sub.chat_template?.trim() || DEFAULT_CHAT_TEMPLATE
   const bulanLabel = formatMonthLabel(billingMonth)
-  const nominalLabel = formatRupiah(member.share_amount || 0)
+  const formattedRupiah = formatRupiah(member.share_amount || 0)
   const tanggalLabel = `${sub.due_day || 1} ${bulanLabel}`
   const rekeningLabel = sub.payment_info?.trim() || '-'
 
@@ -82,7 +113,8 @@ function buildPersonalMessage(sub, member, billingMonth) {
     .replaceAll('{nama}', member.member_name || '')
     .replaceAll('{layanan}', sub.name || '')
     .replaceAll('{bulan}', bulanLabel)
-    .replaceAll('{nominal}', nominalLabel)
+    .replace(/Rp\s*\{nominal\}/gi, formattedRupiah)
+    .replaceAll('{nominal}', formattedRupiah)
     .replaceAll('{tanggal}', tanggalLabel)
     .replaceAll('{rekening}', rekeningLabel)
 }
@@ -141,6 +173,7 @@ export default function SharedSubscriptionsSection({
   const [toastMessage, setToastMessage] = useState('')
   const [togglingMemberId, setTogglingMemberId] = useState(null)
   const [isSplittingSubId, setIsSplittingSubId] = useState(null)
+  const [chatStyleBySubId, setChatStyleBySubId] = useState({})
 
   // Modal Tambah/Edit Langganan
   const [isSubModalOpen, setIsSubModalOpen] = useState(false)
@@ -479,8 +512,8 @@ export default function SharedSubscriptionsSection({
     }
   }
 
-  const handleOpenWhatsApp = (sub, member) => {
-    const msg = buildPersonalMessage(sub, member, billingMonth)
+  const handleOpenWhatsApp = (sub, member, styleKey = 'default') => {
+    const msg = buildPersonalMessage(sub, member, billingMonth, styleKey)
     const phone = normalizeWhatsAppNumber(member.whatsapp_number)
     const url = phone
       ? `https://wa.me/${phone}?text=${encodeURIComponent(msg)}`
@@ -767,6 +800,40 @@ export default function SharedSubscriptionsSection({
                   )}
                 </div>
 
+                {/* Pemilih Gaya Chat Cepat */}
+                {subMembers.length > 0 && (
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-2.5 py-2 dark:bg-slate-800/60">
+                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                      Gaya Chat WA:
+                    </span>
+                    <div className="inline-flex flex-wrap items-center gap-1 rounded-lg bg-slate-200/70 p-0.5 dark:bg-slate-900/80">
+                      {CARD_STYLE_OPTIONS.map((opt) => {
+                        const activeStyle = chatStyleBySubId[sub.id] || 'default'
+                        const isActive = activeStyle === opt.id
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() =>
+                              setChatStyleBySubId((prev) => ({
+                                ...prev,
+                                [sub.id]: opt.id,
+                              }))
+                            }
+                            className={`rounded-md px-2 py-0.5 text-[11px] font-semibold transition ${
+                              isActive
+                                ? 'bg-white text-slate-900 shadow-2xs dark:bg-emerald-600 dark:text-white'
+                                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 {/* Daftar Anggota */}
                 <div className="mt-3.5 space-y-2 border-t border-slate-100 pt-3 dark:border-slate-800">
                   {subMembers.length === 0 ? (
@@ -779,6 +846,7 @@ export default function SharedSubscriptionsSection({
                       const isPaid =
                         paymentByMemberId[member.id]?.status === 'paid'
                       const isToggling = togglingMemberId === member.id
+                      const activeStyle = chatStyleBySubId[sub.id] || 'default'
 
                       return (
                         <div
@@ -837,7 +905,7 @@ export default function SharedSubscriptionsSection({
                                 <button
                                   type="button"
                                   onClick={() =>
-                                    handleOpenWhatsApp(sub, member)
+                                    handleOpenWhatsApp(sub, member, activeStyle)
                                   }
                                   className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-emerald-500"
                                 >
@@ -852,6 +920,7 @@ export default function SharedSubscriptionsSection({
                                         sub,
                                         member,
                                         billingMonth,
+                                        activeStyle,
                                       ),
                                       'Pesan disalin!',
                                     )
@@ -976,9 +1045,31 @@ export default function SharedSubscriptionsSection({
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  Template Chat Pengingat WA
-                </label>
+                <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Template Chat Pengingat WA
+                  </label>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {Object.entries(CHAT_PRESETS).map(([key, preset]) => {
+                      const isSelected = subChatTemplate === preset.template
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => setSubChatTemplate(preset.template)}
+                          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition ${
+                            isSelected
+                              ? 'border-emerald-500 bg-emerald-50 text-emerald-700 dark:border-emerald-500/60 dark:bg-emerald-500/15 dark:text-emerald-300'
+                              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+                          }`}
+                        >
+                          <span>{preset.emoji}</span>
+                          <span>{preset.label}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
                 <textarea
                   rows={5}
                   value={subChatTemplate}
