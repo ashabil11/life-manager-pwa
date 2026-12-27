@@ -106,7 +106,7 @@ function buildPersonalMessage(
     presetTemplate || sub.chat_template?.trim() || DEFAULT_CHAT_TEMPLATE
   const bulanLabel = formatMonthLabel(billingMonth)
   const formattedRupiah = formatRupiah(member.share_amount || 0)
-  const tanggalLabel = `${sub.due_day || 1} ${bulanLabel}`
+  const tanggalLabel = `${sub.billing_day || 1} ${bulanLabel}`
   const rekeningLabel = sub.payment_info?.trim() || '-'
 
   return template
@@ -121,12 +121,12 @@ function buildPersonalMessage(
 
 function buildGroupRecapMessage(sub, members, paymentByMemberId, billingMonth) {
   const bulanLabel = formatMonthLabel(billingMonth)
-  const paidCount = members.filter(
-    (m) => paymentByMemberId[m.id]?.status === 'paid',
+  const paidCount = members.filter((m) =>
+    Boolean(paymentByMemberId[m.id]?.is_paid),
   ).length
   const collected = members.reduce(
     (sum, m) =>
-      paymentByMemberId[m.id]?.status === 'paid'
+      Boolean(paymentByMemberId[m.id]?.is_paid)
         ? sum + Number(m.share_amount || 0)
         : sum,
     0,
@@ -135,14 +135,14 @@ function buildGroupRecapMessage(sub, members, paymentByMemberId, billingMonth) {
   const lines = [
     `*Rekap Patungan ${sub.name}*`,
     `Bulan: ${bulanLabel}`,
-    `Jatuh Tempo: Tanggal ${sub.due_day || 1}`,
-    `Status: ${paidCount}/${members.length} Lunas (${formatRupiah(collected)} / ${formatRupiah(sub.total_cost || 0)})`,
+    `Jatuh Tempo: Tanggal ${sub.billing_day || 1}`,
+    `Status: ${paidCount}/${members.length} Lunas (${formatRupiah(collected)} / ${formatRupiah(sub.total_price || 0)})`,
     '',
     '*Daftar Anggota:*',
   ]
 
   members.forEach((m, idx) => {
-    const isPaid = paymentByMemberId[m.id]?.status === 'paid'
+    const isPaid = Boolean(paymentByMemberId[m.id]?.is_paid)
     lines.push(
       `${idx + 1}. ${m.member_name} — ${formatRupiah(m.share_amount || 0)} ${
         isPaid ? '✅ Lunas' : '⏳ Belum'
@@ -208,32 +208,39 @@ export default function SharedSubscriptionsSection({
     if (!supabase || !userId) return
     setErrorMessage('')
     try {
-      const [subsRes, membersRes, paymentsRes] = await Promise.all([
-        applyWorkspaceScope(
-          supabase.from('shared_subscriptions').select('*'),
-          userId,
-          activeWorkspace,
-        ).order('due_day', { ascending: true }),
-        applyWorkspaceScope(
-          supabase.from('shared_subscription_members').select('*'),
-          userId,
-          activeWorkspace,
-        ).order('created_at', { ascending: true }),
-        applyWorkspaceScope(
-          supabase
-            .from('shared_subscription_payments')
-            .select('*')
-            .eq('billing_month', billingMonth),
-          userId,
-          activeWorkspace,
-        ),
-      ])
+      const subsRes = await applyWorkspaceScope(
+        supabase.from('shared_subscriptions').select('*'),
+        userId,
+        activeWorkspace,
+      ).order('billing_day', { ascending: true })
 
       if (subsRes.error) throw subsRes.error
+      const subsList = subsRes.data || []
+      setSubscriptions(subsList)
+
+      if (subsList.length === 0) {
+        setMembers([])
+        setPayments([])
+        return
+      }
+
+      const subIds = subsList.map((s) => s.id)
+      const [membersRes, paymentsRes] = await Promise.all([
+        supabase
+          .from('shared_subscription_members')
+          .select('*')
+          .in('subscription_id', subIds)
+          .order('created_at', { ascending: true }),
+        supabase
+          .from('shared_subscription_payments')
+          .select('*')
+          .in('subscription_id', subIds)
+          .eq('billing_month', billingMonth),
+      ])
+
       if (membersRes.error) throw membersRes.error
       if (paymentsRes.error) throw paymentsRes.error
 
-      setSubscriptions(subsRes.data || [])
       setMembers(membersRes.data || [])
       setPayments(paymentsRes.data || [])
     } catch (err) {
@@ -290,8 +297,8 @@ export default function SharedSubscriptionsSection({
   const openEditSubModal = (sub) => {
     setEditingSub(sub)
     setSubName(sub.name || '')
-    setSubTotalCost(String(sub.total_cost || ''))
-    setSubDueDay(String(sub.due_day || 1))
+    setSubTotalCost(String(sub.total_price || ''))
+    setSubDueDay(String(sub.billing_day || 1))
     setSubPaymentInfo(sub.payment_info || '')
     setSubChatTemplate(sub.chat_template || DEFAULT_CHAT_TEMPLATE)
     setIsSubModalOpen(true)
@@ -311,8 +318,8 @@ export default function SharedSubscriptionsSection({
     try {
       const payload = {
         name: subName.trim(),
-        total_cost: totalCost,
-        due_day: dueDay,
+        total_price: totalCost,
+        billing_day: dueDay,
         payment_info: subPaymentInfo.trim() || null,
         chat_template: subChatTemplate.trim() || DEFAULT_CHAT_TEMPLATE,
       }
@@ -367,7 +374,7 @@ export default function SharedSubscriptionsSection({
   const openAddMemberModal = (sub) => {
     const existing = membersBySubId[sub.id] || []
     const suggestedShare = Math.round(
-      Number(sub.total_cost || 0) / (existing.length + 1),
+      Number(sub.total_price || 0) / (existing.length + 1),
     )
     setMemberModalSub(sub)
     setEditingMember(null)
@@ -411,8 +418,6 @@ export default function SharedSubscriptionsSection({
         const { error } = await supabase
           .from('shared_subscription_members')
           .insert({
-            user_id: userId,
-            ...getWorkspaceFields(activeWorkspace),
             subscription_id: memberModalSub.id,
             ...payload,
           })
@@ -451,7 +456,9 @@ export default function SharedSubscriptionsSection({
   const handleSplitEvenly = async (sub) => {
     const subMembers = membersBySubId[sub.id] || []
     if (!supabase || subMembers.length === 0) return
-    const evenShare = Math.round(Number(sub.total_cost || 0) / subMembers.length)
+    const evenShare = Math.round(
+      Number(sub.total_price || 0) / subMembers.length,
+    )
     setIsSplittingSubId(sub.id)
     setErrorMessage('')
     try {
@@ -481,25 +488,23 @@ export default function SharedSubscriptionsSection({
     setErrorMessage('')
     try {
       const existing = paymentByMemberId[member.id]
-      const nextStatus = existing?.status === 'paid' ? 'unpaid' : 'paid'
-      const paidAt = nextStatus === 'paid' ? new Date().toISOString() : null
+      const nextIsPaid = !Boolean(existing?.is_paid)
+      const paidAt = nextIsPaid ? new Date().toISOString() : null
 
       if (existing?.id) {
         const { error } = await supabase
           .from('shared_subscription_payments')
-          .update({ status: nextStatus, paid_at: paidAt })
+          .update({ is_paid: nextIsPaid, paid_at: paidAt })
           .eq('id', existing.id)
         if (error) throw error
       } else {
         const { error } = await supabase
           .from('shared_subscription_payments')
           .insert({
-            user_id: userId,
-            ...getWorkspaceFields(activeWorkspace),
             subscription_id: sub.id,
             member_id: member.id,
             billing_month: billingMonth,
-            status: nextStatus,
+            is_paid: nextIsPaid,
             paid_at: paidAt,
           })
         if (error) throw error
@@ -530,7 +535,7 @@ export default function SharedSubscriptionsSection({
       }
     }
     if (billingMonth === currentMonthKey) {
-      const diff = Number(sub.due_day || 1) - todayDayOfMonth
+      const diff = Number(sub.billing_day || 1) - todayDayOfMonth
       if (diff < 0) {
         return {
           label: 'Lewat Jatuh Tempo',
@@ -560,7 +565,7 @@ export default function SharedSubscriptionsSection({
       }
     }
     return {
-      label: `Jatuh Tempo tgl ${sub.due_day || 1}`,
+      label: `Jatuh Tempo tgl ${sub.billing_day || 1}`,
       className:
         'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300',
     }
@@ -666,15 +671,15 @@ export default function SharedSubscriptionsSection({
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           {subscriptions.map((sub) => {
             const subMembers = membersBySubId[sub.id] || []
-            const paidMembers = subMembers.filter(
-              (m) => paymentByMemberId[m.id]?.status === 'paid',
+            const paidMembers = subMembers.filter((m) =>
+              Boolean(paymentByMemberId[m.id]?.is_paid),
             )
             const unpaidCount = subMembers.length - paidMembers.length
             const collected = paidMembers.reduce(
               (sum, m) => sum + Number(m.share_amount || 0),
               0,
             )
-            const totalTarget = Number(sub.total_cost || 0)
+            const totalTarget = Number(sub.total_price || 0)
             const pct =
               totalTarget > 0
                 ? Math.min(100, Math.round((collected / totalTarget) * 100))
@@ -701,7 +706,7 @@ export default function SharedSubscriptionsSection({
                     </div>
                     <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                       Total {displayMoney(totalTarget)}/bulan • Jatuh tempo tgl{' '}
-                      {sub.due_day || 1} ({formatMonthLabel(billingMonth)})
+                      {sub.billing_day || 1} ({formatMonthLabel(billingMonth)})
                     </p>
                   </div>
 
@@ -843,8 +848,9 @@ export default function SharedSubscriptionsSection({
                     </p>
                   ) : (
                     subMembers.map((member) => {
-                      const isPaid =
-                        paymentByMemberId[member.id]?.status === 'paid'
+                      const isPaid = Boolean(
+                        paymentByMemberId[member.id]?.is_paid,
+                      )
                       const isToggling = togglingMemberId === member.id
                       const activeStyle = chatStyleBySubId[sub.id] || 'default'
 
@@ -1190,7 +1196,7 @@ export default function SharedSubscriptionsSection({
                         (membersBySubId[memberModalSub.id]?.length || 0) +
                         (editingMember ? 0 : 1)
                       const even = Math.round(
-                        Number(memberModalSub.total_cost || 0) /
+                        Number(memberModalSub.total_price || 0) /
                           Math.max(1, count),
                       )
                       setMemberShareAmount(String(even))

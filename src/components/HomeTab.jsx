@@ -104,8 +104,6 @@ export default function HomeTab({
         habitsRes,
         habitLogsRes,
         sharedSubsRes,
-        sharedMembersRes,
-        sharedPaymentsRes,
       ] = await Promise.all([
         applyWorkspaceScope(
           supabase
@@ -155,20 +153,7 @@ export default function HomeTab({
           supabase.from('shared_subscriptions').select('*'),
           userId,
           activeWorkspace,
-        ).order('due_day', { ascending: true }),
-        applyWorkspaceScope(
-          supabase.from('shared_subscription_members').select('*'),
-          userId,
-          activeWorkspace,
-        ),
-        applyWorkspaceScope(
-          supabase
-            .from('shared_subscription_payments')
-            .select('*')
-            .eq('billing_month', currentMonthKey),
-          userId,
-          activeWorkspace,
-        ),
+        ).order('billing_day', { ascending: true }),
       ])
 
       if (walletsRes.error) throw walletsRes.error
@@ -190,33 +175,49 @@ export default function HomeTab({
 
       // Hitung langganan bersama yang H-3 s/d lewat jatuh tempo dan masih ada yang belum bayar
       const fetchedSubs = sharedSubsRes.data ?? []
-      const fetchedMembers = sharedMembersRes.data ?? []
-      const paidMemberIds = new Set(
-        (sharedPaymentsRes.data ?? [])
-          .filter((p) => p.status === 'paid')
-          .map((p) => p.member_id),
-      )
-      const dueSharedSubs = fetchedSubs
-        .filter(
-          (s) =>
-            s.is_active !== false &&
-            (Number(s.due_day) || 1) - todayDayOfMonth <= 3,
+      if (fetchedSubs.length > 0) {
+        const subIds = fetchedSubs.map((s) => s.id)
+        const [sharedMembersRes, sharedPaymentsRes] = await Promise.all([
+          supabase
+            .from('shared_subscription_members')
+            .select('*')
+            .in('subscription_id', subIds),
+          supabase
+            .from('shared_subscription_payments')
+            .select('*')
+            .in('subscription_id', subIds)
+            .eq('billing_month', currentMonthKey),
+        ])
+        const fetchedMembers = sharedMembersRes.data ?? []
+        const paidMemberIds = new Set(
+          (sharedPaymentsRes.data ?? [])
+            .filter((p) => Boolean(p.is_paid))
+            .map((p) => p.member_id),
         )
-        .map((s) => {
-          const subMembers = fetchedMembers.filter(
-            (m) => m.subscription_id === s.id,
+        const dueSharedSubs = fetchedSubs
+          .filter(
+            (s) =>
+              s.is_active !== false &&
+              (Number(s.billing_day) || 1) - todayDayOfMonth <= 3,
           )
-          const unpaidMembers = subMembers.filter(
-            (m) => !paidMemberIds.has(m.id),
-          )
-          return {
-            ...s,
-            totalMembers: subMembers.length,
-            unpaidCount: unpaidMembers.length,
-          }
-        })
-        .filter((s) => s.unpaidCount > 0)
-      setSharedSubsDue(dueSharedSubs)
+          .map((s) => {
+            const subMembers = fetchedMembers.filter(
+              (m) => m.subscription_id === s.id,
+            )
+            const unpaidMembers = subMembers.filter(
+              (m) => !paidMemberIds.has(m.id),
+            )
+            return {
+              ...s,
+              totalMembers: subMembers.length,
+              unpaidCount: unpaidMembers.length,
+            }
+          })
+          .filter((s) => s.unpaidCount > 0)
+        setSharedSubsDue(dueSharedSubs)
+      } else {
+        setSharedSubsDue([])
+      }
 
       const totalHabits = (habitsRes.data ?? []).length
       const doneHabitIds = new Set(
@@ -735,7 +736,7 @@ export default function HomeTab({
           </div>
           <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
             {sharedSubsDue.map((sub) => {
-              const diff = (Number(sub.due_day) || 1) - todayDayOfMonth
+              const diff = (Number(sub.billing_day) || 1) - todayDayOfMonth
               return (
                 <div
                   key={sub.id}
@@ -747,10 +748,10 @@ export default function HomeTab({
                     </p>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
                       {diff < 0
-                        ? `Lewat jatuh tempo (tgl ${sub.due_day})`
+                        ? `Lewat jatuh tempo (tgl ${sub.billing_day})`
                         : diff === 0
                           ? 'Jatuh tempo hari ini'
-                          : `H-${diff} (tgl ${sub.due_day})`}
+                          : `H-${diff} (tgl ${sub.billing_day})`}
                     </p>
                   </div>
                   <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">
