@@ -34,6 +34,7 @@ import {
   isPinBypassActive,
   markLastActive,
   shouldAutoLockAfterInactivity,
+  shouldLockOnInitialLoad,
 } from '../lib/security'
 import { supabase } from '../lib/supabase'
 import AdminUsersModal from './AdminUsersModal'
@@ -118,12 +119,9 @@ export default function DashboardLayout({
 
   // Kunci PIN Aplikasi & Pengaturan Keamanan/Data
   const [pinConfig, setPinConfig] = useState(() => getPinConfig())
-  const [isLocked, setIsLocked] = useState(() => {
-    const cfg = getPinConfig()
-    if (!cfg.enabled) return false
-    if (isPinBypassActive()) return false
-    return true
-  })
+  const [isLocked, setIsLocked] = useState(() =>
+    shouldLockOnInitialLoad(getPinConfig()),
+  )
   const [isSecurityModalOpen, setIsSecurityModalOpen] = useState(false)
 
   useEffect(() => {
@@ -131,7 +129,7 @@ export default function DashboardLayout({
       return undefined
     }
 
-    markLastActive()
+    if (!isLocked) markLastActive()
     const handleActivity = () => {
       if (!isLocked) markLastActive()
     }

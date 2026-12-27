@@ -116,3 +116,19 @@ export function shouldAutoLockAfterInactivity(autoLockMode) {
     return false
   }
 }
+
+export function shouldLockOnInitialLoad(config) {
+  if (!config?.enabled) return false
+  if (isPinBypassActive()) return false
+  if (config.autoLockMode === '5min') {
+    try {
+      const raw = localStorage.getItem(LAST_ACTIVE_KEY)
+      if (!raw) return true
+      const elapsedMs = Date.now() - Number(raw)
+      return elapsedMs >= 5 * 60 * 1000
+    } catch {
+      return true
+    }
+  }
+  return true
+}
