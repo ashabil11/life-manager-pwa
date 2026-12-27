@@ -102,7 +102,7 @@ export default function TransactionModal({
       setTxCategoryId(firstExpense?.id ?? '')
     }
 
-    if (externalWallets && externalCategories) {
+    if (externalWallets && externalCategories && externalWallets.length > 0) {
       initializeChoices(externalWallets, externalCategories)
       return
     }
@@ -121,11 +121,34 @@ export default function TransactionModal({
         .select('id, name, type')
         .order('created_at', { ascending: true }),
     ])
-      .then(([wRes, cRes]) => {
+      .then(async ([wRes, cRes]) => {
         if (!active) return
         if (wRes.error) throw wRes.error
         if (cRes.error) throw cRes.error
-        initializeChoices(wRes.data ?? [], cRes.data ?? [])
+
+        let loadedWallets = wRes.data ?? []
+        const activeLoaded = loadedWallets.filter((w) => !w.is_archived)
+
+        // Auto-buat dompet bawaan "Tunai" untuk akun baru di Mode Pribadi jika masih kosong
+        if (activeLoaded.length === 0 && !activeWorkspace) {
+          const { data: created, error: createErr } = await supabase
+            .from('wallets')
+            .insert({
+              user_id: userId,
+              name: 'Tunai',
+              initial_balance: 0,
+              icon: 'cash',
+              workspace_id: null,
+            })
+            .select('id, name, is_archived, icon')
+            .single()
+          if (!createErr && created) {
+            loadedWallets = [created]
+          }
+        }
+
+        if (!active) return
+        initializeChoices(loadedWallets, cRes.data ?? [])
       })
       .catch((err) => {
         if (active) {
@@ -141,7 +164,37 @@ export default function TransactionModal({
     return () => {
       active = false
     }
-  }, [isOpen, userId, externalWallets, externalCategories])
+  }, [isOpen, userId, activeWorkspace, externalWallets, externalCategories])
+
+  const [isCreatingQuickWallet, setIsCreatingQuickWallet] = useState(false)
+
+  const handleQuickCreateWallet = async () => {
+    if (!supabase || !userId || isCreatingQuickWallet) return
+    setIsCreatingQuickWallet(true)
+    setErrorMessage('')
+    try {
+      const { data: created, error } = await supabase
+        .from('wallets')
+        .insert({
+          user_id: userId,
+          name: 'Tunai',
+          initial_balance: 0,
+          icon: 'cash',
+          ...getWorkspaceFields(activeWorkspace),
+        })
+        .select('id, name, is_archived, icon')
+        .single()
+      if (error) throw error
+      const nextWallets = [...wallets, created]
+      setWallets(nextWallets)
+      setTxWalletId(created.id)
+      onSaved?.()
+    } catch (err) {
+      setErrorMessage(err?.message || 'Gagal membuat dompet baru.')
+    } finally {
+      setIsCreatingQuickWallet(false)
+    }
+  }
 
   useEffect(() => {
     return () => {
@@ -199,7 +252,7 @@ export default function TransactionModal({
     setReceiptPreview(URL.createObjectURL(file))
 
     try {
-      const compressedBlob = await compressReceiptImage(file, 1024, 0.75)
+      const compressedBlob = await compressReceiptImage(file, 1280, 0.75)
       const imageBase64 = await new Promise((resolve, reject) => {
         const reader = new FileReader()
         reader.onerror = () => reject(new Error('Gagal mengonversi gambar.'))
@@ -221,7 +274,10 @@ export default function TransactionModal({
       const data = await response.json().catch(() => ({}))
       if (!response.ok) {
         throw new Error(
-          data?.error || 'Struk gagal dibaca oleh AI. Silakan isi manual.',
+          data?.error ||
+            (response.status === 413
+              ? 'Ukuran foto terlalu besar untuk diproses server. Coba ambil ulang dengan resolusi lebih kecil.'
+              : `Struk gagal dibaca oleh AI (HTTP ${response.status}). Silakan isi manual.`),
         )
       }
 
@@ -524,17 +580,34 @@ export default function TransactionModal({
         setErrorMessage('Dompet tujuan harus berbeda dari dompet asal.')
         return
       }
-    } else if (!txCategoryId) {
-      setErrorMessage('Pilih kategori terlebih dahulu.')
-      return
     }
 
     setIsSaving(true)
     try {
+      let resolvedCategoryId = txCategoryId
+      if (txType !== 'transfer' && !resolvedCategoryId) {
+        const fallbackName = txType === 'income' ? 'Pemasukan' : 'Lainnya'
+        const { data: newCat, error: catErr } = await supabase
+          .from('categories')
+          .insert({
+            user_id: userId,
+            name: fallbackName,
+            type: txType,
+          })
+          .select('id, name, type')
+          .single()
+        if (catErr) {
+          throw new Error(`Gagal membuat kategori awal: ${catErr.message}`)
+        }
+        resolvedCategoryId = newCat.id
+        setCategories((prev) => [...prev, newCat])
+        setTxCategoryId(newCat.id)
+      }
+
       let receiptUrl = null
 
       if (receiptFile) {
-        const compressedBlob = await compressReceiptImage(receiptFile, 1200, 0.7)
+        const compressedBlob = await compressReceiptImage(receiptFile, 1280, 0.75)
         const filePath = `${userId}/${Date.now()}.jpg`
         const { error: uploadErr } = await supabase.storage
           .from('receipts')
@@ -572,7 +645,7 @@ export default function TransactionModal({
           : {
               user_id: userId,
               wallet_id: txWalletId,
-              category_id: txCategoryId,
+              category_id: resolvedCategoryId,
               type: txType,
               amount: numericAmount,
               transaction_date: txDate || getTodayDateString(),
@@ -869,6 +942,27 @@ export default function TransactionModal({
                     </div>
                   )}
                 </div>
+              </div>
+            )}
+
+            {!isLoadingMeta && wallets.length === 0 && (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-300/80 bg-amber-50 px-3 py-2.5 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-200">
+                <span className="font-medium">
+                  Belum ada dompet aktif di ruang ini.
+                </span>
+                <button
+                  type="button"
+                  disabled={isCreatingQuickWallet}
+                  onClick={handleQuickCreateWallet}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-amber-700 disabled:opacity-60"
+                >
+                  {isCreatingQuickWallet ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Plus className="h-3 w-3" />
+                  )}
+                  <span>Buat Dompet</span>
+                </button>
               </div>
             )}
 

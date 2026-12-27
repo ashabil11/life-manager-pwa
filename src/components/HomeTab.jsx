@@ -166,7 +166,27 @@ export default function HomeTab({
       if (billsRes.error) throw billsRes.error
 
       const fetchedBills = billsRes.data ?? []
-      setWallets(walletsRes.data ?? [])
+      let fetchedWallets = walletsRes.data ?? []
+
+      // Auto-buat 1 dompet bawaan "Tunai" untuk akun baru di Mode Pribadi jika masih 0 dompet
+      if (fetchedWallets.length === 0 && !activeWorkspace) {
+        const { data: createdWallet, error: createWalletErr } = await supabase
+          .from('wallets')
+          .insert({
+            user_id: userId,
+            name: 'Tunai',
+            initial_balance: 0,
+            icon: 'cash',
+            workspace_id: null,
+          })
+          .select('id, name, initial_balance, is_archived, icon')
+          .single()
+        if (!createWalletErr && createdWallet) {
+          fetchedWallets = [createdWallet]
+        }
+      }
+
+      setWallets(fetchedWallets)
       setCategories(categoriesRes.data ?? [])
       setTransactions(txRes.data ?? [])
       setAgendas(agendasRes.data ?? [])
