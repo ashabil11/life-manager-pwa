@@ -33,6 +33,7 @@ import {
   getWorkspaceFields,
   useWorkspace,
 } from '../context/WorkspaceContext'
+import { ensureDefaultCategories } from '../lib/defaultCategories'
 import { supabase } from '../lib/supabase'
 import SubscriptionIcon from './SubscriptionIcon'
 
@@ -186,8 +187,13 @@ export default function HomeTab({
         }
       }
 
+      let fetchedCategories = categoriesRes.data ?? []
+      if (fetchedCategories.length === 0) {
+        fetchedCategories = await ensureDefaultCategories(supabase, userId)
+      }
+
       setWallets(fetchedWallets)
-      setCategories(categoriesRes.data ?? [])
+      setCategories(fetchedCategories)
       setTransactions(txRes.data ?? [])
       setAgendas(agendasRes.data ?? [])
       setSchedules(schedulesRes.data ?? [])

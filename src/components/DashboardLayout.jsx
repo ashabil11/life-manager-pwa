@@ -75,6 +75,37 @@ export default function DashboardLayout({
   const [financeRefreshKey, setFinanceRefreshKey] = useState(0)
   const [planningSubTab, setPlanningSubTab] = useState(null)
   const [budgetAlertMessage, setBudgetAlertMessage] = useState('')
+  const [undoToast, setUndoToast] = useState(null) // { id, amount, type }
+  const [isUndoingTx, setIsUndoingTx] = useState(false)
+
+  useEffect(() => {
+    if (!undoToast) return undefined
+    const timer = setTimeout(() => setUndoToast(null), 5000)
+    return () => clearTimeout(timer)
+  }, [undoToast])
+
+  const handleTransactionCreated = (txInfo) => {
+    if (txInfo?.id) {
+      setUndoToast(txInfo)
+    }
+  }
+
+  const handleUndoTransaction = async () => {
+    if (!supabase || !undoToast?.id || isUndoingTx) return
+    setIsUndoingTx(true)
+    try {
+      const { error } = await supabase
+        .from('transactions')
+        .delete()
+        .eq('id', undoToast.id)
+      if (!error) {
+        setUndoToast(null)
+        setFinanceRefreshKey((k) => k + 1)
+      }
+    } finally {
+      setIsUndoingTx(false)
+    }
+  }
 
   // Preferensi Notifikasi dari profiles.notification_prefs
   const [notifPrefs, setNotifPrefs] = useState(() => ({
@@ -800,6 +831,7 @@ export default function DashboardLayout({
               hideBalances={hideBalances}
               onToggleHideBalances={toggleHideBalances}
               onBudgetAlert={handleBudgetAlert}
+              onTransactionCreated={handleTransactionCreated}
             />
           )}
           {activeTab === 'rencana' && (
@@ -817,6 +849,21 @@ export default function DashboardLayout({
             <AnalysisTab userId={userId} refreshKey={financeRefreshKey} />
           )}
         </main>
+
+        {/* Floating Undo Toast (5 detik setelah transaksi tercatat) */}
+        {undoToast && (
+          <div className="fixed right-4 bottom-24 left-4 z-50 mx-auto flex max-w-md items-center justify-between gap-3 rounded-2xl border border-emerald-500/30 bg-slate-900 px-4 py-3 text-xs text-white shadow-2xl md:right-8 md:bottom-24 md:left-auto dark:border-emerald-500/40 dark:bg-slate-800">
+            <span className="font-semibold">Transaksi berhasil dicatat</span>
+            <button
+              type="button"
+              disabled={isUndoingTx}
+              onClick={handleUndoTransaction}
+              className="shrink-0 rounded-lg bg-emerald-500 px-3 py-1.5 text-[11px] font-bold text-slate-950 transition hover:bg-emerald-400 disabled:opacity-60"
+            >
+              {isUndoingTx ? 'Membatalkan...' : 'Batalkan (Undo)'}
+            </button>
+          </div>
+        )}
 
         {/* Floating Action Button (+) Quick Add Transaksi */}
         <button
@@ -837,6 +884,7 @@ export default function DashboardLayout({
           userId={userId}
           onSaved={() => setFinanceRefreshKey((k) => k + 1)}
           onBudgetAlert={handleBudgetAlert}
+          onTransactionCreated={handleTransactionCreated}
         />
 
         {/* Modal Pengaturan Keamanan & Data (PIN + Backup JSON) */}

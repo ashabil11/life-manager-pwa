@@ -20,12 +20,14 @@ import {
   formatRupiah,
   getCurrentMonthRange,
   getTodayDateString,
+  parseTransferDescription,
 } from '../lib/format'
 import {
   applyWorkspaceScope,
   getWorkspaceFields,
   useWorkspace,
 } from '../context/WorkspaceContext'
+import { ensureDefaultCategories } from '../lib/defaultCategories'
 import { markPickerActive } from '../lib/security'
 import { supabase } from '../lib/supabase'
 import WalletIcon from './WalletIcon'
@@ -38,10 +40,13 @@ export default function TransactionModal({
   categories: externalCategories,
   onSaved,
   onBudgetAlert,
+  onTransactionCreated,
 }) {
   const { activeWorkspace } = useWorkspace()
   const [wallets, setWallets] = useState(externalWallets || [])
   const [categories, setCategories] = useState(externalCategories || [])
+  const [walletBalances, setWalletBalances] = useState(() => new Map())
+  const [showLargeTxConfirm, setShowLargeTxConfirm] = useState(false)
   const [isLoadingMeta, setIsLoadingMeta] = useState(false)
 
   const [txType, setTxType] = useState('expense')
@@ -91,6 +96,7 @@ export default function TransactionModal({
     setTxDescription('')
     setReceiptFile(null)
     setReceiptPreview('')
+    setShowLargeTxConfirm(false)
 
     const initializeChoices = (wList, cList) => {
       const activeWallets = (wList || []).filter((w) => !w.is_archived)
@@ -102,8 +108,42 @@ export default function TransactionModal({
       setTxCategoryId(firstExpense?.id ?? '')
     }
 
+    const computeBalances = async (wList) => {
+      if (!supabase || !userId || !wList || wList.length === 0) return
+      const { data: txData } = await applyWorkspaceScope(
+        supabase
+          .from('transactions')
+          .select('wallet_id, type, amount, description'),
+        userId,
+        activeWorkspace,
+      )
+      const map = new Map()
+      for (const w of wList) {
+        map.set(w.id, Number(w.initial_balance) || 0)
+      }
+      for (const tx of txData || []) {
+        const amt = Number(tx.amount) || 0
+        if (tx.type === 'income') {
+          map.set(tx.wallet_id, (map.get(tx.wallet_id) || 0) + amt)
+        } else if (tx.type === 'expense') {
+          map.set(tx.wallet_id, (map.get(tx.wallet_id) || 0) - amt)
+        } else if (tx.type === 'transfer') {
+          const parsed = parseTransferDescription(tx.description)
+          map.set(tx.wallet_id, (map.get(tx.wallet_id) || 0) - amt)
+          if (parsed?.toWalletId) {
+            map.set(
+              parsed.toWalletId,
+              (map.get(parsed.toWalletId) || 0) + amt,
+            )
+          }
+        }
+      }
+      setWalletBalances(map)
+    }
+
     if (externalWallets && externalCategories && externalWallets.length > 0) {
       initializeChoices(externalWallets, externalCategories)
+      computeBalances(externalWallets)
       return
     }
 
@@ -112,7 +152,9 @@ export default function TransactionModal({
     setIsLoadingMeta(true)
     Promise.all([
       applyWorkspaceScope(
-        supabase.from('wallets').select('id, name, is_archived, icon'),
+        supabase
+          .from('wallets')
+          .select('id, name, initial_balance, is_archived, icon'),
         userId,
         activeWorkspace,
       ).order('created_at', { ascending: true }),
@@ -140,15 +182,21 @@ export default function TransactionModal({
               icon: 'cash',
               workspace_id: null,
             })
-            .select('id, name, is_archived, icon')
+            .select('id, name, initial_balance, is_archived, icon')
             .single()
           if (!createErr && created) {
             loadedWallets = [created]
           }
         }
 
+        let loadedCategories = cRes.data ?? []
+        if (loadedCategories.length === 0) {
+          loadedCategories = await ensureDefaultCategories(supabase, userId)
+        }
+
         if (!active) return
-        initializeChoices(loadedWallets, cRes.data ?? [])
+        initializeChoices(loadedWallets, loadedCategories)
+        await computeBalances(loadedWallets)
       })
       .catch((err) => {
         if (active) {
@@ -582,6 +630,18 @@ export default function TransactionModal({
       }
     }
 
+    // Konfirmasi Transaksi Besar (>= Rp 1.000.000)
+    if (numericAmount >= 1000000 && !showLargeTxConfirm) {
+      setShowLargeTxConfirm(true)
+      return
+    }
+
+    await executeSubmit(numericAmount)
+  }
+
+  const executeSubmit = async (numericAmount) => {
+    if (!supabase || !userId || isSaving) return
+    setShowLargeTxConfirm(false)
     setIsSaving(true)
     try {
       let resolvedCategoryId = txCategoryId
@@ -654,7 +714,11 @@ export default function TransactionModal({
               ...getWorkspaceFields(activeWorkspace, true),
             }
 
-      const { error } = await supabase.from('transactions').insert(payload)
+      const { data: insertedTx, error } = await supabase
+        .from('transactions')
+        .insert(payload)
+        .select('id')
+        .single()
       if (error) throw error
 
       // Jika Patungan / Split Bill aktif pada Pengeluaran, otomatis catat piutang ke tabel debts
@@ -664,7 +728,8 @@ export default function TransactionModal({
         )
         if (validFriends.length > 0) {
           const catName =
-            categories.find((c) => c.id === txCategoryId)?.name || 'Patungan'
+            categories.find((c) => c.id === resolvedCategoryId)?.name ||
+            'Patungan'
           const baseDesc = txDescription.trim() || catName
           const debtPayloads = validFriends.map((f) => ({
             user_id: userId,
@@ -682,11 +747,16 @@ export default function TransactionModal({
         }
       }
 
-      if (txType === 'expense' && txCategoryId) {
-        await checkBudgetThreshold(txCategoryId)
+      if (txType === 'expense' && resolvedCategoryId) {
+        await checkBudgetThreshold(resolvedCategoryId)
       }
 
       onSaved?.()
+      onTransactionCreated?.({
+        id: insertedTx?.id,
+        amount: numericAmount,
+        type: txType,
+      })
       onClose()
     } catch (err) {
       setErrorMessage(err?.message || 'Gagal menyimpan transaksi.')
@@ -1272,10 +1342,71 @@ export default function TransactionModal({
               )}
             </div>
 
+            {/* Pratinjau Perubahan Saldo Live */}
+            {(() => {
+              const numericAmount = Number(txAmount) || 0
+              const srcWallet = wallets.find((w) => w.id === txWalletId)
+              if (!srcWallet || numericAmount <= 0) return null
+              const srcBefore =
+                walletBalances.get(srcWallet.id) ??
+                (Number(srcWallet.initial_balance) || 0)
+              const srcAfter =
+                txType === 'income'
+                  ? srcBefore + numericAmount
+                  : srcBefore - numericAmount
+              const isNegative = srcAfter < 0
+
+              const destWallet =
+                txType === 'transfer'
+                  ? wallets.find((w) => w.id === txDestWalletId)
+                  : null
+              const destBefore = destWallet
+                ? walletBalances.get(destWallet.id) ??
+                  (Number(destWallet.initial_balance) || 0)
+                : 0
+              const destAfter = destBefore + numericAmount
+
+              return (
+                <div
+                  className={`rounded-xl border px-3.5 py-2.5 text-xs ${
+                    isNegative
+                      ? 'border-rose-300 bg-rose-50/80 text-rose-800 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-200'
+                      : 'border-slate-200/80 bg-slate-50 text-slate-700 dark:border-slate-700/80 dark:bg-slate-800/60 dark:text-slate-200'
+                  }`}
+                >
+                  <p className="text-[11px] font-semibold opacity-75">
+                    Pratinjau Perubahan Saldo
+                  </p>
+                  <p className="mt-0.5 font-medium">
+                    Saldo <strong>{srcWallet.name}</strong>:{' '}
+                    {formatRupiah(srcBefore)} &rarr;{' '}
+                    <strong
+                      className={
+                        isNegative
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : 'text-emerald-600 dark:text-emerald-400'
+                      }
+                    >
+                      {formatRupiah(srcAfter)}
+                    </strong>
+                  </p>
+                  {destWallet && (
+                    <p className="mt-0.5 font-medium">
+                      Saldo <strong>{destWallet.name}</strong>:{' '}
+                      {formatRupiah(destBefore)} &rarr;{' '}
+                      <strong className="text-emerald-600 dark:text-emerald-400">
+                        {formatRupiah(destAfter)}
+                      </strong>
+                    </p>
+                  )}
+                </div>
+              )
+            })()}
+
             <button
               type="submit"
               disabled={isSaving || needsSetup}
-              className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 py-3 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-60"
+              className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 py-3 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-60 dark:bg-emerald-600 dark:hover:bg-emerald-500"
             >
               {isSaving ? (
                 <>
@@ -1295,6 +1426,78 @@ export default function TransactionModal({
           </form>
         )}
       </div>
+
+      {/* Modal Konfirmasi Transaksi Besar (>= Rp 1.000.000) */}
+      {showLargeTxConfirm && (
+        <div
+          className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setShowLargeTxConfirm(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl border border-slate-200 bg-white p-5 shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">
+              Konfirmasi Transaksi Besar
+            </h3>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              Nominal transaksi ini &ge; Rp 1.000.000. Pastikan detail berikut
+              sudah benar sebelum menyimpan:
+            </p>
+            <div className="mt-3.5 space-y-1.5 rounded-2xl border border-slate-200/80 bg-slate-50 p-3 text-xs dark:border-slate-800 dark:bg-slate-800/60">
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500 dark:text-slate-400">
+                  Dompet
+                </span>
+                <span className="font-semibold text-slate-900 dark:text-white">
+                  {wallets.find((w) => w.id === txWalletId)?.name || '-'}
+                  {txType === 'transfer'
+                    ? ` → ${wallets.find((w) => w.id === txDestWalletId)?.name || '-'}`
+                    : ''}
+                </span>
+              </div>
+              {txType !== 'transfer' && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500 dark:text-slate-400">
+                    Kategori
+                  </span>
+                  <span className="font-semibold text-slate-900 dark:text-white">
+                    {categories.find((c) => c.id === txCategoryId)?.name ||
+                      'Otomatis'}
+                  </span>
+                </div>
+              )}
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500 dark:text-slate-400">
+                  Nominal
+                </span>
+                <span className="font-bold text-rose-600 dark:text-rose-400">
+                  {formatRupiah(Number(txAmount) || 0)}
+                </span>
+              </div>
+            </div>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowLargeTxConfirm(false)}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                Periksa Lagi
+              </button>
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={() => executeSubmit(Number(txAmount))}
+                className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60 dark:bg-emerald-600 dark:hover:bg-emerald-500"
+              >
+                Ya, Simpan
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

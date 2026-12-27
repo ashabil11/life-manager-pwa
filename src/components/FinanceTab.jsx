@@ -37,8 +37,10 @@ import {
   getWorkspaceFields,
   useWorkspace,
 } from '../context/WorkspaceContext'
+import { ensureDefaultCategories } from '../lib/defaultCategories'
 import { generateMonthlyPdfReport } from '../lib/pdfReport'
 import { supabase } from '../lib/supabase'
+import ConfirmDeleteModal from './ConfirmDeleteModal'
 import TransactionModal from './TransactionModal'
 import WalletIcon, {
   WALLET_ICON_CATEGORIES,
@@ -74,11 +76,13 @@ export default function FinanceTab({
   hideBalances: externalHideBalances,
   onToggleHideBalances,
   onBudgetAlert,
+  onTransactionCreated,
 }) {
   const { activeWorkspace } = useWorkspace()
   const [wallets, setWallets] = useState([])
   const [categories, setCategories] = useState([])
   const [transactions, setTransactions] = useState([])
+  const [txPendingDelete, setTxPendingDelete] = useState(null)
   const [isLoading, setIsLoading] = useState(true)
   const [errorMessage, setErrorMessage] = useState('')
   const [toastMessage, setToastMessage] = useState('')
@@ -210,8 +214,13 @@ export default function FinanceTab({
       if (categoriesRes.error) throw categoriesRes.error
       if (txRes.error) throw txRes.error
 
+      let fetchedCategories = categoriesRes.data ?? []
+      if (fetchedCategories.length === 0) {
+        fetchedCategories = await ensureDefaultCategories(supabase, userId)
+      }
+
       setWallets(walletsRes.data ?? [])
-      setCategories(categoriesRes.data ?? [])
+      setCategories(fetchedCategories)
       setCustomCategories(customCatRes.data ?? [])
       setTransactions(txRes.data ?? [])
     } catch (err) {
@@ -1228,7 +1237,16 @@ export default function FinanceTab({
                     </span>
                     <button
                       type="button"
-                      onClick={() => handleDeleteTransaction(tx.id)}
+                      onClick={() =>
+                        setTxPendingDelete({
+                          tx,
+                          categoryName:
+                            category?.name ||
+                            (isTransfer ? 'Transfer' : 'Tanpa Kategori'),
+                          walletName: wallet?.name || 'Dompet',
+                          noteText,
+                        })
+                      }
                       disabled={deletingTxId === tx.id}
                       aria-label="Hapus transaksi"
                       className="rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
@@ -1309,6 +1327,48 @@ export default function FinanceTab({
         categories={categories}
         onSaved={fetchFinanceData}
         onBudgetAlert={onBudgetAlert}
+        onTransactionCreated={onTransactionCreated}
+      />
+
+      {/* Modal Konfirmasi Hapus Transaksi */}
+      <ConfirmDeleteModal
+        isOpen={Boolean(txPendingDelete)}
+        title="Hapus Transaksi?"
+        description="Periksa detail transaksi sebelum menghapus."
+        details={
+          txPendingDelete
+            ? [
+                {
+                  label: 'Jenis',
+                  value:
+                    txPendingDelete.tx.type === 'income'
+                      ? 'Pemasukan'
+                      : txPendingDelete.tx.type === 'transfer'
+                        ? 'Transfer'
+                        : 'Pengeluaran',
+                },
+                { label: 'Kategori', value: txPendingDelete.categoryName },
+                { label: 'Dompet', value: txPendingDelete.walletName },
+                {
+                  label: 'Nominal',
+                  value: formatRupiah(txPendingDelete.tx.amount),
+                },
+                ...(txPendingDelete.noteText
+                  ? [{ label: 'Catatan', value: txPendingDelete.noteText }]
+                  : []),
+              ]
+            : []
+        }
+        note="Saldo dompet terkait akan otomatis disesuaikan kembali setelah transaksi dihapus."
+        confirmLabel="Ya, Hapus Transaksi"
+        isDeleting={deletingTxId === txPendingDelete?.tx?.id}
+        onCancel={() => setTxPendingDelete(null)}
+        onConfirm={async () => {
+          if (!txPendingDelete?.tx?.id) return
+          const idToDelete = txPendingDelete.tx.id
+          await handleDeleteTransaction(idToDelete)
+          setTxPendingDelete(null)
+        }}
       />
 
       {/* Modal Tambah / Edit Dompet */}

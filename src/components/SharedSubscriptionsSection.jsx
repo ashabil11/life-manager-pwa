@@ -35,6 +35,7 @@ import SubscriptionIcon, {
   detectSubscriptionIcon,
   resolveSubscriptionIconKey,
 } from './SubscriptionIcon'
+import ConfirmDeleteModal from './ConfirmDeleteModal'
 import WalletIcon from './WalletIcon'
 
 const CHAT_PRESETS = {
@@ -608,24 +609,29 @@ export default function SharedSubscriptionsSection({
     }
   }
 
-  const handleDeleteSubscription = async (sub) => {
-    if (
-      !supabase ||
-      !window.confirm(
-        `Hapus langganan "${sub.name}" beserta daftar anggotanya?`,
-      )
-    )
-      return
+  const [subPendingDelete, setSubPendingDelete] = useState(null)
+  const [isDeletingSub, setIsDeletingSub] = useState(false)
+
+  const handleDeleteSubscription = (sub) => {
+    setSubPendingDelete(sub)
+  }
+
+  const confirmDeleteSubscription = async () => {
+    if (!supabase || !subPendingDelete || isDeletingSub) return
+    setIsDeletingSub(true)
     try {
       const { error } = await supabase
         .from('shared_subscriptions')
         .delete()
-        .eq('id', sub.id)
+        .eq('id', subPendingDelete.id)
       if (error) throw error
+      setSubPendingDelete(null)
       showToast('Langganan dihapus.')
       await fetchData()
     } catch (err) {
       setErrorMessage(err?.message || 'Gagal menghapus langganan.')
+    } finally {
+      setIsDeletingSub(false)
     }
   }
 
@@ -1838,6 +1844,31 @@ export default function SharedSubscriptionsSection({
           </div>
         </div>
       )}
+
+      <ConfirmDeleteModal
+        isOpen={Boolean(subPendingDelete)}
+        title="Hapus Langganan Patungan?"
+        description="Daftar anggota dan catatan pembayaran langganan ini juga akan terhapus."
+        details={
+          subPendingDelete
+            ? [
+                { label: 'Layanan', value: subPendingDelete.name },
+                {
+                  label: 'Total Biaya',
+                  value: `${formatRupiah(subPendingDelete.total_price || 0)}/bulan`,
+                },
+                {
+                  label: 'Jatuh Tempo',
+                  value: `Tanggal ${subPendingDelete.billing_day || 1}`,
+                },
+              ]
+            : []
+        }
+        confirmLabel="Ya, Hapus Langganan"
+        isDeleting={isDeletingSub}
+        onCancel={() => setSubPendingDelete(null)}
+        onConfirm={confirmDeleteSubscription}
+      />
     </div>
   )
 }
