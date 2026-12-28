@@ -1145,6 +1145,9 @@ export default function FinanceTab({
                 ? parseTransferDescription(tx.description)
                 : null
               const category = categoryMap.get(tx.category_id)
+              const subCategory = tx.subcategory_id
+                ? categoryMap.get(tx.subcategory_id)
+                : null
               const wallet = walletMap.get(tx.wallet_id)
               const destWallet = transferMeta?.destWalletId
                 ? walletMap.get(transferMeta.destWalletId)
@@ -1152,6 +1155,13 @@ export default function FinanceTab({
               const noteText = isTransfer
                 ? transferMeta?.note
                 : tx.description
+              const categoryTitle = category?.name
+                ? subCategory?.name
+                  ? `${category.name} • ${subCategory.name}`
+                  : category.name
+                : isIncome
+                  ? 'Pemasukan'
+                  : 'Pengeluaran'
 
               return (
                 <div
@@ -1180,8 +1190,7 @@ export default function FinanceTab({
                       <p className="truncate text-sm font-semibold text-slate-900">
                         {isTransfer
                           ? `Transfer: ${wallet?.name || 'Asal'} → ${destWallet?.name || 'Tujuan'}`
-                          : category?.name ||
-                            (isIncome ? 'Pemasukan' : 'Pengeluaran')}
+                          : categoryTitle}
                       </p>
                       {noteText && (
                         <p className="truncate text-xs text-slate-500">

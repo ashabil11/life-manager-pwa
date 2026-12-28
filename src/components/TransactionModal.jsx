@@ -54,6 +54,11 @@ export default function TransactionModal({
   const [txWalletId, setTxWalletId] = useState('')
   const [txDestWalletId, setTxDestWalletId] = useState('')
   const [txCategoryId, setTxCategoryId] = useState('')
+  const [txSubCategoryId, setTxSubCategoryId] = useState('')
+  const [isAddingSubCat, setIsAddingSubCat] = useState(false)
+  const [newSubCatName, setNewSubCatName] = useState('')
+  const [isSavingSubCat, setIsSavingSubCat] = useState(false)
+  const [subCatError, setSubCatError] = useState('')
   const [txDate, setTxDate] = useState(getTodayDateString())
   const [txDescription, setTxDescription] = useState('')
   const [receiptFile, setReceiptFile] = useState(null)
@@ -97,6 +102,10 @@ export default function TransactionModal({
     setReceiptFile(null)
     setReceiptPreview('')
     setShowLargeTxConfirm(false)
+    setTxSubCategoryId('')
+    setIsAddingSubCat(false)
+    setNewSubCatName('')
+    setSubCatError('')
 
     const initializeChoices = (wList, cList) => {
       const activeWallets = (wList || []).filter((w) => !w.is_archived)
@@ -104,8 +113,11 @@ export default function TransactionModal({
       setCategories(cList)
       setTxWalletId(activeWallets[0]?.id ?? '')
       setTxDestWalletId(activeWallets[1]?.id ?? activeWallets[0]?.id ?? '')
-      const firstExpense = cList.find((c) => c.type === 'expense')
+      const firstExpense = cList.find(
+        (c) => c.type === 'expense' && !c.parent_id,
+      )
       setTxCategoryId(firstExpense?.id ?? '')
+      setTxSubCategoryId('')
     }
 
     const computeBalances = async (wList) => {
@@ -160,7 +172,7 @@ export default function TransactionModal({
       ).order('created_at', { ascending: true }),
       supabase
         .from('categories')
-        .select('id, name, type')
+        .select('id, name, type, parent_id')
         .order('created_at', { ascending: true }),
     ])
       .then(async ([wRes, cRes]) => {
@@ -253,21 +265,78 @@ export default function TransactionModal({
   }, [receiptPreview])
 
   const filteredCategories = useMemo(
-    () => categories.filter((c) => c.type === txType),
+    () => categories.filter((c) => c.type === txType && !c.parent_id),
     [categories, txType],
+  )
+
+  const subCategories = useMemo(
+    () =>
+      txCategoryId
+        ? categories.filter(
+            (c) => c.type === txType && c.parent_id === txCategoryId,
+          )
+        : [],
+    [categories, txType, txCategoryId],
   )
 
   const handleTypeChange = (nextType) => {
     setTxType(nextType)
     setErrorMessage('')
+    setTxSubCategoryId('')
+    setIsAddingSubCat(false)
+    setNewSubCatName('')
+    setSubCatError('')
     if (nextType === 'expense' || nextType === 'income') {
-      const firstCat = categories.find((c) => c.type === nextType)
+      const firstCat = categories.find(
+        (c) => c.type === nextType && !c.parent_id,
+      )
       setTxCategoryId(firstCat?.id ?? '')
     } else if (nextType === 'transfer') {
       if (!txDestWalletId || txDestWalletId === txWalletId) {
         const other = wallets.find((w) => w.id !== txWalletId)
         setTxDestWalletId(other?.id ?? '')
       }
+    }
+  }
+
+  const handleAddInlineSubCategory = async () => {
+    if (!supabase || !userId || !txCategoryId || isSavingSubCat) return
+    const trimmed = newSubCatName.trim()
+    if (!trimmed) {
+      setSubCatError('Nama sub-kategori tidak boleh kosong.')
+      return
+    }
+    const isDuplicate = subCategories.some(
+      (sc) => sc.name.toLowerCase() === trimmed.toLowerCase(),
+    )
+    if (isDuplicate) {
+      setSubCatError('Sub-kategori dengan nama tersebut sudah ada.')
+      return
+    }
+
+    setIsSavingSubCat(true)
+    setSubCatError('')
+    try {
+      const { data: created, error } = await supabase
+        .from('categories')
+        .insert({
+          user_id: userId,
+          name: trimmed,
+          type: txType,
+          parent_id: txCategoryId,
+        })
+        .select('id, name, type, parent_id')
+        .single()
+      if (error) throw error
+
+      setCategories((prev) => [...prev, created])
+      setTxSubCategoryId(created.id)
+      setNewSubCatName('')
+      setIsAddingSubCat(false)
+    } catch (err) {
+      setSubCatError(err?.message || 'Gagal menambahkan sub-kategori.')
+    } finally {
+      setIsSavingSubCat(false)
     }
   }
 
@@ -706,6 +775,7 @@ export default function TransactionModal({
               user_id: userId,
               wallet_id: txWalletId,
               category_id: resolvedCategoryId,
+              subcategory_id: txSubCategoryId || null,
               type: txType,
               amount: numericAmount,
               transaction_date: txDate || getTodayDateString(),
@@ -1135,14 +1205,20 @@ export default function TransactionModal({
                 </div>
 
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-600">
-                    Kategori
+                  <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    Kategori Utama
                   </label>
                   <select
                     required
                     value={txCategoryId}
-                    onChange={(e) => setTxCategoryId(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-medium text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
+                    onChange={(e) => {
+                      setTxCategoryId(e.target.value)
+                      setTxSubCategoryId('')
+                      setIsAddingSubCat(false)
+                      setNewSubCatName('')
+                      setSubCatError('')
+                    }}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-medium text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                   >
                     {filteredCategories.map((c) => (
                       <option key={c.id} value={c.id}>
@@ -1151,6 +1227,98 @@ export default function TransactionModal({
                     ))}
                   </select>
                 </div>
+
+                {/* Cascading Sub-Kategori (Opsional) + Tambah Inline */}
+                {txCategoryId && (
+                  <div className="col-span-2">
+                    <div className="mb-1 flex items-center justify-between gap-2">
+                      <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                        Sub-Kategori{' '}
+                        <span className="font-normal text-slate-400">
+                          (Opsional)
+                        </span>
+                      </label>
+                      {!isAddingSubCat && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsAddingSubCat(true)
+                            setSubCatError('')
+                          }}
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 hover:underline dark:text-emerald-400"
+                        >
+                          <Plus className="h-3 w-3" />
+                          <span>Tambah Sub-kategori</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <select
+                      value={txSubCategoryId}
+                      onChange={(e) => setTxSubCategoryId(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-medium text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                    >
+                      <option value="">— Tanpa Sub-Kategori —</option>
+                      {subCategories.map((sc) => (
+                        <option key={sc.id} value={sc.id}>
+                          {sc.name}
+                        </option>
+                      ))}
+                    </select>
+
+                    {isAddingSubCat && (
+                      <div className="mt-2 rounded-xl border border-emerald-200/80 bg-emerald-50/60 p-2.5 dark:border-emerald-500/30 dark:bg-emerald-500/10">
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={newSubCatName}
+                            onChange={(e) => {
+                              setNewSubCatName(e.target.value)
+                              if (subCatError) setSubCatError('')
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault()
+                                handleAddInlineSubCategory()
+                              }
+                            }}
+                            placeholder="Nama sub-kategori baru..."
+                            className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                          />
+                          <button
+                            type="button"
+                            disabled={isSavingSubCat}
+                            onClick={handleAddInlineSubCategory}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-60"
+                          >
+                            {isSavingSubCat ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <span>Simpan</span>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isSavingSubCat}
+                            onClick={() => {
+                              setIsAddingSubCat(false)
+                              setNewSubCatName('')
+                              setSubCatError('')
+                            }}
+                            className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                          >
+                            Batal
+                          </button>
+                        </div>
+                        {subCatError && (
+                          <p className="mt-1.5 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                            {subCatError}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
