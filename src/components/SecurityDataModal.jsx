@@ -1,9 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   AlertCircle,
   CheckCircle2,
   Database,
   Download,
+  Fingerprint,
   Loader2,
   Lock,
   ShieldCheck,
@@ -17,6 +18,12 @@ import {
 } from '../lib/backup'
 import { clearPinConfig, hashPin, savePinConfig } from '../lib/security'
 import { supabase } from '../lib/supabase'
+import {
+  clearBiometricConfig,
+  isBiometricEnabled,
+  isBiometricSupported,
+  registerBiometric,
+} from '../utils/biometricAuth'
 
 export default function SecurityDataModal({
   isOpen,
@@ -34,6 +41,25 @@ export default function SecurityDataModal({
   const [pinError, setPinError] = useState('')
   const [pinSuccess, setPinSuccess] = useState('')
   const [isSavingPin, setIsSavingPin] = useState(false)
+
+  // Biometrik (WebAuthn) state
+  const [biometricSupported, setBiometricSupported] = useState(false)
+  const [biometricEnabled, setBiometricEnabled] = useState(() =>
+    isBiometricEnabled(),
+  )
+  const [isTogglingBiometric, setIsTogglingBiometric] = useState(false)
+
+  useEffect(() => {
+    if (!isOpen) return
+    let active = true
+    setBiometricEnabled(isBiometricEnabled())
+    isBiometricSupported().then((supported) => {
+      if (active) setBiometricSupported(supported)
+    })
+    return () => {
+      active = false
+    }
+  }, [isOpen])
 
   // Backup & Restore state
   const [isBackingUp, setIsBackingUp] = useState(false)
@@ -103,6 +129,8 @@ export default function SecurityDataModal({
 
   const handleDisablePin = () => {
     clearPinConfig()
+    clearBiometricConfig()
+    setBiometricEnabled(false)
     const nextConfig = {
       enabled: false,
       hash: '',
@@ -113,7 +141,46 @@ export default function SecurityDataModal({
     setNewPin('')
     setConfirmPin('')
     setPinError('')
-    setPinSuccess('Kunci PIN Aplikasi telah dinonaktifkan.')
+    setPinSuccess('Kunci PIN & Biometrik telah dinonaktifkan.')
+  }
+
+  const handleToggleBiometric = async () => {
+    if (isTogglingBiometric) return
+    setPinError('')
+    setPinSuccess('')
+
+    if (!pinConfig.enabled) {
+      setPinError('Aktifkan Kunci PIN terlebih dahulu sebagai cadangan.')
+      return
+    }
+
+    if (biometricEnabled) {
+      clearBiometricConfig()
+      setBiometricEnabled(false)
+      setPinSuccess('Kunci Biometrik pada perangkat ini dinonaktifkan.')
+      return
+    }
+
+    setIsTogglingBiometric(true)
+    try {
+      await registerBiometric(userId || 'Pengguna')
+      setBiometricEnabled(true)
+      setPinSuccess(
+        'Kunci Biometrik (Sidik Jari / Wajah) berhasil diaktifkan pada perangkat ini!',
+      )
+    } catch (err) {
+      clearBiometricConfig()
+      setBiometricEnabled(false)
+      const isAbort =
+        err?.name === 'NotAllowedError' || err?.name === 'AbortError'
+      setPinError(
+        isAbort
+          ? 'Pendaftaran biometrik dibatalkan.'
+          : err?.message || 'Gagal mengaktifkan kunci biometrik.',
+      )
+    } finally {
+      setIsTogglingBiometric(false)
+    }
   }
 
   const handleDownloadBackup = async () => {
@@ -202,12 +269,51 @@ export default function SecurityDataModal({
               <select
                 value={autoLockMode}
                 onChange={(e) => handleAutoLockModeChange(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:border-slate-900 focus:outline-none"
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
               >
                 <option value="immediate">Langsung saat buka aplikasi</option>
                 <option value="5min">Setelah 5 menit tidak aktif</option>
               </select>
             </div>
+
+            {/* Toggle Kunci Biometrik (Hanya tampil jika perangkat mendukung) */}
+            {biometricSupported && (
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-white px-3.5 py-2.5 dark:border-slate-700/80 dark:bg-slate-900/80">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400">
+                    <Fingerprint className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                      Buka dengan Sidik Jari / Wajah
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {pinConfig.enabled
+                        ? 'Alternatif cepat selain PIN (khusus perangkat ini).'
+                        : 'Aktifkan PIN terlebih dahulu sebagai cadangan.'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={biometricEnabled}
+                  disabled={!pinConfig.enabled || isTogglingBiometric}
+                  onClick={handleToggleBiometric}
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                    biometricEnabled
+                      ? 'bg-emerald-600'
+                      : 'bg-slate-300 dark:bg-slate-700'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                      biometricEnabled ? 'translate-x-6' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+            )}
 
             <form onSubmit={handleSavePin} className="space-y-2.5 pt-1">
               <div className="grid grid-cols-2 gap-2">

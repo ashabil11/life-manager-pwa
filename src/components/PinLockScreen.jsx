@@ -1,6 +1,11 @@
-import { useCallback, useEffect, useState } from 'react'
-import { Delete, Lock, LogOut } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Delete, Fingerprint, Loader2, LogOut } from 'lucide-react'
 import { hashPin } from '../lib/security'
+import {
+  isBiometricEnabled,
+  isBiometricSupported,
+  verifyBiometric,
+} from '../utils/biometricAuth'
 
 const NUMPAD_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', 'del']
 
@@ -14,6 +19,46 @@ export default function PinLockScreen({
   const [isShaking, setIsShaking] = useState(false)
   const [errorText, setErrorText] = useState('')
   const [isChecking, setIsChecking] = useState(false)
+  const [canUseBiometric, setCanUseBiometric] = useState(false)
+  const [isVerifyingBiometric, setIsVerifyingBiometric] = useState(false)
+  const autoPromptedRef = useRef(false)
+
+  const handleBiometricUnlock = useCallback(async () => {
+    if (isVerifyingBiometric) return
+    setIsVerifyingBiometric(true)
+    setErrorText('')
+    try {
+      const ok = await verifyBiometric()
+      if (ok) {
+        onUnlock()
+      }
+    } catch {
+      setErrorText(
+        'Verifikasi dibatalkan, silakan masukkan PIN atau coba lagi.',
+      )
+    } finally {
+      setIsVerifyingBiometric(false)
+    }
+  }, [isVerifyingBiometric, onUnlock])
+
+  useEffect(() => {
+    let active = true
+    if (!isBiometricEnabled()) {
+      setCanUseBiometric(false)
+      return undefined
+    }
+    isBiometricSupported().then((supported) => {
+      if (!active) return
+      setCanUseBiometric(supported)
+      if (supported && !autoPromptedRef.current) {
+        autoPromptedRef.current = true
+        handleBiometricUnlock()
+      }
+    })
+    return () => {
+      active = false
+    }
+  }, [handleBiometricUnlock])
 
   const verifyPin = useCallback(
     async (candidate) => {
@@ -120,6 +165,25 @@ export default function PinLockScreen({
         <div className="mt-5 grid grid-cols-3 gap-3.5">
           {NUMPAD_KEYS.map((key, idx) => {
             if (key === '') {
+              if (canUseBiometric) {
+                return (
+                  <button
+                    key={`bio-${idx}`}
+                    type="button"
+                    disabled={isVerifyingBiometric}
+                    onClick={handleBiometricUnlock}
+                    aria-label="Buka dengan Biometrik"
+                    title="Buka dengan Biometrik"
+                    className="mx-auto flex h-16 w-16 items-center justify-center rounded-full border border-emerald-500/40 bg-emerald-500/15 text-emerald-400 transition hover:bg-emerald-500/25 active:scale-95 disabled:opacity-60"
+                  >
+                    {isVerifyingBiometric ? (
+                      <Loader2 className="h-6 w-6 animate-spin" />
+                    ) : (
+                      <Fingerprint className="h-7 w-7" />
+                    )}
+                  </button>
+                )
+              }
               return <div key={`empty-${idx}`} />
             }
             if (key === 'del') {
@@ -148,10 +212,30 @@ export default function PinLockScreen({
           })}
         </div>
 
+        {canUseBiometric && (
+          <button
+            type="button"
+            disabled={isVerifyingBiometric}
+            onClick={handleBiometricUnlock}
+            className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-2xl border border-emerald-500/30 bg-emerald-500/15 px-4 py-2.5 text-xs font-semibold text-emerald-300 transition hover:bg-emerald-500/25 active:scale-[0.99] disabled:opacity-60"
+          >
+            {isVerifyingBiometric ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Fingerprint className="h-4 w-4" />
+            )}
+            <span>
+              {isVerifyingBiometric
+                ? 'Memverifikasi biometrik...'
+                : 'Buka dengan Biometrik'}
+            </span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={onForgotPinLogout}
-          className="mt-8 inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 transition hover:text-rose-400"
+          className="mt-6 inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 transition hover:text-rose-400"
         >
           <LogOut className="h-3.5 w-3.5" />
           <span>Lupa PIN? Logout untuk Reset</span>
