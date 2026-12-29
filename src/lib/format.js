@@ -190,3 +190,82 @@ export function compressReceiptImage(file, maxWidth = 1200, quality = 0.7) {
 }
 
 
+
+/**
+ * Memformat angka/string digit menjadi format ribuan Indonesia (contoh: 200000 -> "200.000").
+ */
+export function formatNumberInput(value) {
+  const digits = String(value ?? '').replace(/\D/g, '')
+  if (!digits) return ''
+  return new Intl.NumberFormat('id-ID').format(Number(digits))
+}
+
+const TERBILANG_SATUAN = [
+  '',
+  'satu',
+  'dua',
+  'tiga',
+  'empat',
+  'lima',
+  'enam',
+  'tujuh',
+  'delapan',
+  'sembilan',
+  'sepuluh',
+  'sebelas',
+]
+
+function terbilangCore(n) {
+  const num = Math.floor(Math.abs(Number(n) || 0))
+  if (num < 12) return TERBILANG_SATUAN[num]
+  if (num < 20) return `${terbilangCore(num - 10)} belas`
+  if (num < 100) {
+    const tens = Math.floor(num / 10)
+    const rem = num % 10
+    return `${TERBILANG_SATUAN[tens]} puluh${rem ? ` ${terbilangCore(rem)}` : ''}`
+  }
+  if (num < 200) {
+    const rem = num - 100
+    return `seratus${rem ? ` ${terbilangCore(rem)}` : ''}`
+  }
+  if (num < 1000) {
+    const hundreds = Math.floor(num / 100)
+    const rem = num % 100
+    return `${TERBILANG_SATUAN[hundreds]} ratus${rem ? ` ${terbilangCore(rem)}` : ''}`
+  }
+  if (num < 2000) {
+    const rem = num - 1000
+    return `seribu${rem ? ` ${terbilangCore(rem)}` : ''}`
+  }
+  if (num < 1000000) {
+    const thousands = Math.floor(num / 1000)
+    const rem = num % 1000
+    return `${terbilangCore(thousands)} ribu${rem ? ` ${terbilangCore(rem)}` : ''}`
+  }
+  if (num < 1000000000) {
+    const millions = Math.floor(num / 1000000)
+    const rem = num % 1000000
+    return `${terbilangCore(millions)} juta${rem ? ` ${terbilangCore(rem)}` : ''}`
+  }
+  if (num < 1000000000000) {
+    const billions = Math.floor(num / 1000000000)
+    const rem = num % 1000000000
+    return `${terbilangCore(billions)} miliar${rem ? ` ${terbilangCore(rem)}` : ''}`
+  }
+  const trillions = Math.floor(num / 1000000000000)
+  const rem = num % 1000000000000
+  return `${terbilangCore(trillions)} triliun${rem ? ` ${terbilangCore(rem)}` : ''}`
+}
+
+/**
+ * Mengubah angka nominal menjadi teks Terbilang Rupiah dalam Bahasa Indonesia.
+ * Contoh: 1250000 -> "Satu juta dua ratus lima puluh ribu rupiah"
+ */
+export function terbilangRupiah(angka) {
+  const num = Math.floor(Math.abs(Number(angka) || 0))
+  if (num <= 0) return ''
+  const raw = terbilangCore(num).replace(/\s+/g, ' ').trim()
+  if (!raw) return ''
+  const capitalized = raw.charAt(0).toUpperCase() + raw.slice(1)
+  return `${capitalized} rupiah`
+}
