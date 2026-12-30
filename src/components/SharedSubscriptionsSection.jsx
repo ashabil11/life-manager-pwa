@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Contact,
   Copy,
   Edit3,
   Loader2,
@@ -108,6 +109,24 @@ function normalizeWhatsAppNumber(raw) {
   if (digits.startsWith('8')) return `62${digits}`
   return digits
 }
+
+/**
+ * Menormalisasi nomor telepon dari kontak HP / hasil paste ke format standar 08...
+ */
+function normalizePhoneNumber(rawPhone) {
+  if (!rawPhone) return ''
+  const digits = String(rawPhone).replace(/\D/g, '')
+  if (!digits) return ''
+  if (digits.startsWith('62')) return `0${digits.slice(2)}`
+  if (digits.startsWith('8')) return `0${digits}`
+  return digits
+}
+
+const isContactPickerSupported =
+  typeof navigator !== 'undefined' &&
+  typeof window !== 'undefined' &&
+  'contacts' in navigator &&
+  'ContactsManager' in window
 
 function buildPersonalMessage(
   sub,
@@ -385,6 +404,50 @@ export default function SharedSubscriptionsSection({
     }
     return map
   }, [billPayments])
+
+  // Daftar unik anggota yang pernah dicatat di grup patungan lain (untuk autocomplete cepat)
+  const previousMemberSuggestions = useMemo(() => {
+    const seen = new Map()
+    const currentSubMemberNames = new Set(
+      memberModalSub && !editingMember
+        ? (membersBySubId[memberModalSub.id] || []).map((m) =>
+            (m.member_name || '').trim().toLowerCase(),
+          )
+        : [],
+    )
+    for (const m of members) {
+      const name = (m.member_name || '').trim()
+      if (!name) continue
+      const key = name.toLowerCase()
+      if (currentSubMemberNames.has(key)) continue
+      if (!seen.has(key) || (!seen.get(key).whatsapp_number && m.whatsapp_number)) {
+        seen.set(key, {
+          member_name: name,
+          whatsapp_number: m.whatsapp_number || '',
+        })
+      }
+    }
+    return Array.from(seen.values())
+  }, [members, membersBySubId, memberModalSub, editingMember])
+
+  const handlePickContact = async () => {
+    if (!isContactPickerSupported) return
+    try {
+      const contacts = await navigator.contacts.select(['name', 'tel'], {
+        multiple: false,
+      })
+      const picked = contacts?.[0]
+      if (!picked) return
+      if (picked.name?.[0]) {
+        setMemberName(picked.name[0].trim())
+      }
+      if (picked.tel?.[0]) {
+        setMemberWhatsapp(normalizePhoneNumber(picked.tel[0]))
+      }
+    } catch {
+      // User membatalkan pemilihan kontak atau browser menolak — abaikan tanpa crash
+    }
+  }
 
   const copyToClipboard = async (text, successMsg) => {
     try {
@@ -1747,10 +1810,50 @@ export default function SharedSubscriptionsSection({
             </div>
 
             <form onSubmit={handleSaveMember} className="mt-4 space-y-3.5">
+              {/* Saran Cepat: Pilih dari Anggota Sebelumnya */}
+              {previousMemberSuggestions.length > 0 && (
+                <div>
+                  <p className="mb-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    Pilih dari Anggota Sebelumnya
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {previousMemberSuggestions.slice(0, 8).map((item) => (
+                      <button
+                        key={item.member_name}
+                        type="button"
+                        onClick={() => {
+                          setMemberName(item.member_name)
+                          if (item.whatsapp_number) {
+                            setMemberWhatsapp(
+                              normalizePhoneNumber(item.whatsapp_number),
+                            )
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-700 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200 dark:hover:border-emerald-500/50 dark:hover:bg-emerald-500/15 dark:hover:text-emerald-300"
+                      >
+                        <span>{item.member_name}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  Nama Anggota
-                </label>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Nama Anggota
+                  </label>
+                  {isContactPickerSupported && (
+                    <button
+                      type="button"
+                      onClick={handlePickContact}
+                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 transition hover:bg-emerald-100 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/25"
+                    >
+                      <Contact className="h-3 w-3" />
+                      <span>Pilih dari Kontak HP</span>
+                    </button>
+                  )}
+                </div>
                 <input
                   type="text"
                   required
@@ -1769,6 +1872,18 @@ export default function SharedSubscriptionsSection({
                   type="tel"
                   value={memberWhatsapp}
                   onChange={(e) => setMemberWhatsapp(e.target.value)}
+                  onPaste={(e) => {
+                    const pasted = e.clipboardData?.getData('text')
+                    if (pasted) {
+                      e.preventDefault()
+                      setMemberWhatsapp(normalizePhoneNumber(pasted))
+                    }
+                  }}
+                  onBlur={() => {
+                    if (memberWhatsapp.trim()) {
+                      setMemberWhatsapp(normalizePhoneNumber(memberWhatsapp))
+                    }
+                  }}
                   placeholder="Contoh: 081234567890"
                   className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-slate-900 focus:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                 />
