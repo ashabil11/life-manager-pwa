@@ -269,3 +269,32 @@ export function terbilangRupiah(angka) {
   const capitalized = raw.charAt(0).toUpperCase() + raw.slice(1)
   return `${capitalized} rupiah`
 }
+
+/**
+ * Single Source of Truth untuk menghitung saldo real-time tiap dompet
+ * dari initial_balance + income - expense - transfer keluar + transfer masuk.
+ */
+export function computeWalletBalances(wallets = [], transactions = []) {
+  const map = new Map()
+  for (const w of wallets) {
+    if (w?.id != null) {
+      map.set(w.id, Number(w.initial_balance) || 0)
+    }
+  }
+  for (const tx of transactions) {
+    const amt = Number(tx.amount) || 0
+    if (tx.type === 'income') {
+      map.set(tx.wallet_id, (map.get(tx.wallet_id) ?? 0) + amt)
+    } else if (tx.type === 'expense') {
+      map.set(tx.wallet_id, (map.get(tx.wallet_id) ?? 0) - amt)
+    } else if (tx.type === 'transfer') {
+      const { destWalletId } = parseTransferDescription(tx.description)
+      const targetId = destWalletId || tx.to_wallet_id || null
+      map.set(tx.wallet_id, (map.get(tx.wallet_id) ?? 0) - amt)
+      if (targetId) {
+        map.set(targetId, (map.get(targetId) ?? 0) + amt)
+      }
+    }
+  }
+  return map
+}

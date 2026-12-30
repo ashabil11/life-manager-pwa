@@ -142,13 +142,11 @@ export default function TransactionModal({
         } else if (tx.type === 'expense') {
           map.set(tx.wallet_id, (map.get(tx.wallet_id) || 0) - amt)
         } else if (tx.type === 'transfer') {
-          const parsed = parseTransferDescription(tx.description)
-          map.set(tx.wallet_id, (map.get(tx.wallet_id) || 0) - amt)
-          if (parsed?.toWalletId) {
-            map.set(
-              parsed.toWalletId,
-              (map.get(parsed.toWalletId) || 0) + amt,
-            )
+          const { destWalletId } = parseTransferDescription(tx.description)
+          const targetId = destWalletId || tx.to_wallet_id || null
+          map.set(tx.wallet_id, (map.get(tx.wallet_id) ?? 0) - amt)
+          if (targetId) {
+            map.set(targetId, (map.get(targetId) ?? 0) + amt)
           }
         }
       }

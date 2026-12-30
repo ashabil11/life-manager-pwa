@@ -288,13 +288,11 @@ export default function SharedSubscriptionsSection({
         } else if (tx.type === 'expense') {
           balMap.set(tx.wallet_id, (balMap.get(tx.wallet_id) || 0) - amt)
         } else if (tx.type === 'transfer') {
-          const parsed = parseTransferDescription(tx.description)
-          balMap.set(tx.wallet_id, (balMap.get(tx.wallet_id) || 0) - amt)
-          if (parsed?.toWalletId) {
-            balMap.set(
-              parsed.toWalletId,
-              (balMap.get(parsed.toWalletId) || 0) + amt,
-            )
+          const { destWalletId } = parseTransferDescription(tx.description)
+          const targetId = destWalletId || tx.to_wallet_id || null
+          balMap.set(tx.wallet_id, (balMap.get(tx.wallet_id) ?? 0) - amt)
+          if (targetId) {
+            balMap.set(targetId, (balMap.get(targetId) ?? 0) + amt)
           }
         }
       }
