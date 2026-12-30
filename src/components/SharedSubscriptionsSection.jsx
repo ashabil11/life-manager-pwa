@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react'
 import {
+  formatNumberInput,
   formatRupiah,
   getTodayDateString,
   parseTransferDescription,
@@ -225,6 +226,18 @@ export default function SharedSubscriptionsSection({
   const [txDate, setTxDate] = useState(getTodayDateString)
   const [isSavingTx, setIsSavingTx] = useState(false)
 
+  // Popup Konfirmasi Pembayaran Anggota saat centang "Sudah Bayar"
+  const [markPaidContext, setMarkPaidContext] = useState(null) // { sub, member, existing }
+  const [markPaidWalletId, setMarkPaidWalletId] = useState('')
+  const [markPaidAmount, setMarkPaidAmount] = useState('')
+  const [markPaidDate, setMarkPaidDate] = useState(getTodayDateString)
+  const [markPaidAutoRecord, setMarkPaidAutoRecord] = useState(true)
+  const [isSavingMarkPaid, setIsSavingMarkPaid] = useState(false)
+
+  // Konfirmasi Batal Lunas (Uncheck)
+  const [uncheckContext, setUncheckContext] = useState(null) // { sub, member, payment }
+  const [isUnchecking, setIsUnchecking] = useState(false)
+
   const currentMonthKey = useMemo(() => getCurrentMonthKey(), [])
   const todayDayOfMonth = new Date().getDate()
 
@@ -255,7 +268,7 @@ export default function SharedSubscriptionsSection({
         ).order('created_at', { ascending: true }),
         supabase
           .from('categories')
-          .select('id, name, type')
+          .select('id, name, type, parent_id')
           .order('created_at', { ascending: true }),
         applyWorkspaceScope(
           supabase
@@ -744,20 +757,121 @@ export default function SharedSubscriptionsSection({
     }
   }
 
-  // --- Toggle Bayar Bulanan ---
-  const handleTogglePaid = async (sub, member) => {
+  // --- Toggle Bayar Bulanan (Buka Popup Pilih Dompet / Konfirmasi Batal) ---
+  const handleTogglePaid = (sub, member) => {
     if (!supabase || togglingMemberId) return
-    setTogglingMemberId(member.id)
+    const existing = paymentByMemberId[member.id]
+    const currentlyPaid = Boolean(existing?.is_paid)
+
+    if (currentlyPaid) {
+      setUncheckContext({ sub, member, payment: existing })
+      return
+    }
+
+    const defaultWallet =
+      wallets.find((w) => w.id === sub.default_wallet_id)?.id ||
+      wallets[0]?.id ||
+      ''
+    setMarkPaidContext({ sub, member, existing })
+    setMarkPaidWalletId(defaultWallet)
+    setMarkPaidAmount(String(member.share_amount || ''))
+    setMarkPaidDate(getTodayDateString())
+    setMarkPaidAutoRecord(wallets.length > 0)
+  }
+
+  const handleConfirmMarkPaid = async (e) => {
+    e.preventDefault()
+    if (!supabase || !markPaidContext || isSavingMarkPaid) return
+    const { sub, member, existing } = markPaidContext
+    const numericAmount = Number(markPaidAmount) || 0
+
+    if (markPaidAutoRecord) {
+      if (!markPaidWalletId) {
+        setErrorMessage('Pilih dompet tujuan terlebih dahulu.')
+        return
+      }
+      if (numericAmount <= 0) {
+        setErrorMessage('Nominal pembayaran harus lebih dari 0.')
+        return
+      }
+    }
+
+    setIsSavingMarkPaid(true)
     setErrorMessage('')
     try {
-      const existing = paymentByMemberId[member.id]
-      const nextIsPaid = !Boolean(existing?.is_paid)
-      const paidAt = nextIsPaid ? new Date().toISOString() : null
+      let createdTxId = null
+
+      if (markPaidAutoRecord) {
+        // Cari kategori "Patungan & Reimburse" dan sub-kategori "Patungan Masuk"
+        const incomeParents = categories.filter(
+          (c) => c.type === 'income' && !c.parent_id,
+        )
+        const patunganParent =
+          incomeParents.find((c) =>
+            c.name.toLowerCase().includes('patungan'),
+          ) ||
+          incomeParents.find((c) =>
+            c.name.toLowerCase().includes('reimburse'),
+          ) ||
+          incomeParents[0]
+
+        let categoryId = patunganParent?.id || null
+        let subcategoryId = null
+
+        if (categoryId) {
+          const matchedSub = categories.find(
+            (c) =>
+              c.type === 'income' &&
+              c.parent_id === categoryId &&
+              c.name.toLowerCase().includes('patungan'),
+          )
+          subcategoryId = matchedSub?.id || null
+        } else {
+          const { data: newCat, error: catErr } = await supabase
+            .from('categories')
+            .insert({
+              user_id: userId,
+              name: 'Patungan & Reimburse',
+              type: 'income',
+              parent_id: null,
+            })
+            .select('id')
+            .single()
+          if (catErr) throw catErr
+          categoryId = newCat.id
+        }
+
+        const { data: insertedTx, error: txErr } = await supabase
+          .from('transactions')
+          .insert({
+            user_id: userId,
+            wallet_id: markPaidWalletId,
+            category_id: categoryId,
+            subcategory_id: subcategoryId,
+            type: 'income',
+            amount: numericAmount,
+            transaction_date: markPaidDate || getTodayDateString(),
+            description: `Patungan ${sub.name} - ${member.member_name}`,
+            ...getWorkspaceFields(activeWorkspace, true),
+          })
+          .select('id')
+          .single()
+        if (txErr) throw txErr
+        createdTxId = insertedTx?.id || null
+      }
+
+      const paidAtIso = new Date().toISOString()
+      const paymentPayload = {
+        is_paid: true,
+        paid_at: paidAtIso,
+        wallet_id: markPaidAutoRecord ? markPaidWalletId : null,
+        transaction_id: createdTxId,
+      }
 
       if (existing?.id) {
         const { error } = await supabase
           .from('shared_subscription_payments')
-          .update({ is_paid: nextIsPaid, paid_at: paidAt })
+          .update(paymentPayload)
           .eq('id', existing.id)
         if (error) throw error
       } else {
@@ -767,16 +881,67 @@ export default function SharedSubscriptionsSection({
             subscription_id: sub.id,
             member_id: member.id,
             billing_month: billingMonth,
-            is_paid: nextIsPaid,
-            paid_at: paidAt,
+            ...paymentPayload,
           })
         if (error) throw error
       }
+
+      setMarkPaidContext(null)
+      showToast(
+        markPaidAutoRecord
+          ? `${member.member_name} ditandai lunas & saldo dompet bertambah!`
+          : `${member.member_name} ditandai lunas.`,
+      )
+      onFinanceChanged?.()
       await fetchData()
     } catch (err) {
-      setErrorMessage(err?.message || 'Gagal memperbarui status pembayaran.')
+      setErrorMessage(
+        err?.message || 'Gagal menyimpan konfirmasi pembayaran anggota.',
+      )
     } finally {
-      setTogglingMemberId(null)
+      setIsSavingMarkPaid(false)
+    }
+  }
+
+  const handleConfirmUncheck = async () => {
+    if (!supabase || !uncheckContext || isUnchecking) return
+    const { member, payment } = uncheckContext
+    setIsUnchecking(true)
+    setErrorMessage('')
+    try {
+      if (payment?.transaction_id) {
+        const { error: delTxErr } = await supabase
+          .from('transactions')
+          .delete()
+          .eq('id', payment.transaction_id)
+        if (delTxErr) throw delTxErr
+      }
+
+      if (payment?.id) {
+        const { error: updErr } = await supabase
+          .from('shared_subscription_payments')
+          .update({
+            is_paid: false,
+            paid_at: null,
+            transaction_id: null,
+            wallet_id: null,
+          })
+          .eq('id', payment.id)
+        if (updErr) throw updErr
+      }
+
+      setUncheckContext(null)
+      showToast(
+        payment?.transaction_id
+          ? `Status bayar ${member.member_name} dibatalkan & saldo dompet dikembalikan.`
+          : `Status bayar ${member.member_name} dibatalkan.`,
+      )
+      onFinanceChanged?.()
+      await fetchData()
+    } catch (err) {
+      setErrorMessage(err?.message || 'Gagal membatalkan status pembayaran.')
+    } finally {
+      setIsUnchecking(false)
     }
   }
 
@@ -1195,27 +1360,40 @@ export default function SharedSubscriptionsSection({
 
                           <div className="flex flex-wrap items-center justify-end gap-1.5">
                             {isPaid ? (
-                              paymentByMemberId[member.id]?.transaction_id ? (
-                                <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-100 px-2 py-1 text-[11px] font-semibold text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
-                                  <Check className="h-3 w-3" />
-                                  <span>Tercatat</span>
-                                </span>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    openRecordMemberIncomeModal(
-                                      sub,
-                                      member,
-                                      paymentByMemberId[member.id],
-                                    )
-                                  }
-                                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 transition hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/25"
-                                >
-                                  <Wallet className="h-3 w-3" />
-                                  <span>Catat ke Dompet</span>
-                                </button>
-                              )
+                              (() => {
+                                const pay = paymentByMemberId[member.id]
+                                const paidWallet = pay?.wallet_id
+                                  ? wallets.find((w) => w.id === pay.wallet_id)
+                                  : null
+                                if (pay?.transaction_id) {
+                                  return (
+                                    <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-100 px-2 py-1 text-[11px] font-semibold text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+                                      <Check className="h-3 w-3" />
+                                      <span>
+                                        {paidWallet
+                                          ? `Lunas • ${paidWallet.name}`
+                                          : 'Lunas • Tercatat'}
+                                      </span>
+                                    </span>
+                                  )
+                                }
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openRecordMemberIncomeModal(
+                                        sub,
+                                        member,
+                                        pay,
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 transition hover:bg-emerald-100 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/25"
+                                  >
+                                    <Wallet className="h-3 w-3" />
+                                    <span>Catat ke Dompet</span>
+                                  </button>
+                                )
+                              })()
                             ) : (
                               <>
                                 <button
@@ -1866,6 +2044,192 @@ export default function SharedSubscriptionsSection({
         isDeleting={isDeletingSub}
         onCancel={() => setSubPendingDelete(null)}
         onConfirm={confirmDeleteSubscription}
+      />
+
+      {/* Popup Konfirmasi Pembayaran Anggota (Saat Centang "Sudah Bayar") */}
+      {markPaidContext && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+          onClick={() => {
+            if (!isSavingMarkPaid) setMarkPaidContext(null)
+          }}
+        >
+          <div
+            className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-3xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {(() => {
+              const selectedWallet = wallets.find(
+                (w) => w.id === markPaidWalletId,
+              )
+              const selectedWalletBal = selectedWallet
+                ? walletBalances.get(selectedWallet.id) ??
+                  (Number(selectedWallet.initial_balance) || 0)
+                : 0
+              return (
+                <>
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                        Konfirmasi Pembayaran
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {markPaidContext.member?.member_name} •{' '}
+                        {markPaidContext.sub?.name}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isSavingMarkPaid}
+                      onClick={() => setMarkPaidContext(null)}
+                      className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  <form
+                    onSubmit={handleConfirmMarkPaid}
+                    className="mt-4 space-y-3.5"
+                  >
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                          Nominal (Rp)
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          required
+                          value={formatNumberInput(markPaidAmount)}
+                          onChange={(e) =>
+                            setMarkPaidAmount(
+                              e.target.value.replace(/\D/g, ''),
+                            )
+                          }
+                          className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm font-semibold text-slate-900 outline-none focus:border-slate-900 focus:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                          Tanggal Bayar
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          value={markPaidDate}
+                          onChange={(e) => setMarkPaidDate(e.target.value)}
+                          className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-medium text-slate-900 outline-none focus:border-slate-900 focus:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                        />
+                      </div>
+                    </div>
+
+                    <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-emerald-200/80 bg-emerald-50/60 p-3 text-xs dark:border-emerald-500/30 dark:bg-emerald-500/10">
+                      <input
+                        type="checkbox"
+                        checked={markPaidAutoRecord}
+                        onChange={(e) =>
+                          setMarkPaidAutoRecord(e.target.checked)
+                        }
+                        className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-emerald-600"
+                      />
+                      <span className="font-medium text-slate-800 dark:text-emerald-200">
+                        Otomatis catat sebagai Pemasukan &amp; tambah saldo
+                        dompet
+                      </span>
+                    </label>
+
+                    {markPaidAutoRecord && (
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                          Dompet Tujuan
+                        </label>
+                        <div className="flex items-center gap-2">
+                          {selectedWallet ? (
+                            <WalletIcon
+                              icon={selectedWallet.icon}
+                              name={selectedWallet.name}
+                              size="sm"
+                            />
+                          ) : (
+                            <WalletIcon icon="wallet" size="sm" />
+                          )}
+                          <select
+                            required
+                            value={markPaidWalletId}
+                            onChange={(e) =>
+                              setMarkPaidWalletId(e.target.value)
+                            }
+                            className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-medium text-slate-900 outline-none focus:border-slate-900 focus:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                          >
+                            {wallets.length === 0 && (
+                              <option value="">Belum ada dompet aktif</option>
+                            )}
+                            {wallets.map((w) => {
+                              const bal =
+                                walletBalances.get(w.id) ??
+                                (Number(w.initial_balance) || 0)
+                              return (
+                                <option key={w.id} value={w.id}>
+                                  {w.name} ({displayMoney(bal)})
+                                </option>
+                              )
+                            })}
+                          </select>
+                        </div>
+                        {selectedWallet && (
+                          <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                            Saldo saat ini: {displayMoney(selectedWalletBal)}
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="flex justify-end gap-2 pt-2">
+                      <button
+                        type="button"
+                        disabled={isSavingMarkPaid}
+                        onClick={() => setMarkPaidContext(null)}
+                        className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                      >
+                        Batal
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={
+                          isSavingMarkPaid ||
+                          (markPaidAutoRecord && wallets.length === 0)
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-60"
+                      >
+                        {isSavingMarkPaid && (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        )}
+                        <span>Konfirmasi Lunas</span>
+                      </button>
+                    </div>
+                  </form>
+                </>
+              )
+            })()}
+          </div>
+        </div>
+      )}
+
+      {/* Modal Konfirmasi Batalkan Status Bayar (Uncheck) */}
+      <ConfirmDeleteModal
+        isOpen={Boolean(uncheckContext)}
+        title={`Batalkan status bayar ${uncheckContext?.member?.member_name || ''}?`}
+        description="Status anggota akan dikembalikan menjadi belum bayar."
+        note={
+          uncheckContext?.payment?.transaction_id
+            ? 'Transaksi pemasukan terkait juga akan dihapus dan saldo dompet akan dikembalikan seperti semula.'
+            : 'Tidak ada transaksi dompet yang terhubung dengan pembayaran ini.'
+        }
+        confirmLabel="Ya, Batalkan Lunas"
+        isDeleting={isUnchecking}
+        onCancel={() => setUncheckContext(null)}
+        onConfirm={handleConfirmUncheck}
       />
     </div>
   )
