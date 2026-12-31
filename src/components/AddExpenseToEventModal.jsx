@@ -9,7 +9,7 @@ import {
 } from '../lib/format'
 import {
   appendExpensesToSharedEvent,
-  flattenTransactionsToItems,
+  buildGroupedTransactionItems,
 } from '../lib/sharedEvents'
 import { supabase } from '../lib/supabase'
 
@@ -52,7 +52,7 @@ export default function AddExpenseToEventModal({
         supabase
           .from('transactions')
           .select(
-            'id, description, amount, transaction_date, category_id, event_tag, items_json',
+            'id, description, amount, transaction_date, category_id, event_tag, items_json, receipt_url',
           )
           .eq('type', 'expense')
           .is('converted_to_debt_id', null)
@@ -144,8 +144,17 @@ export default function AddExpenseToEventModal({
     try {
       const newItems =
         mode === 'manual'
-          ? [{ name: manualName.trim(), amount: Math.round(addedAmount) }]
-          : flattenTransactionsToItems(selectedTxs, categoryMap)
+          ? [
+              {
+                transaction_id: null,
+                title: manualName.trim(),
+                date: null,
+                amount: Math.round(addedAmount),
+                receipt_url: null,
+                sub_items: [],
+              },
+            ]
+          : buildGroupedTransactionItems(selectedTxs, categoryMap)
       const sourceTxIds =
         mode === 'transactions' ? selectedTxs.map((t) => t.id) : []
 

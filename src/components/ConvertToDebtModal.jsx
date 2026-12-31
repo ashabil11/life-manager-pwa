@@ -10,7 +10,10 @@ import {
   applyWorkspaceScope,
   getWorkspaceFields,
 } from '../context/WorkspaceContext'
-import { appendExpensesToSharedEvent } from '../lib/sharedEvents'
+import {
+  appendExpensesToSharedEvent,
+  buildGroupedTransactionItems,
+} from '../lib/sharedEvents'
 
 const isContactPickerSupported =
   typeof navigator !== 'undefined' &&
@@ -321,7 +324,10 @@ export default function ConvertToDebtModal({
       const titlePrefix = `Patungan ${cleanTitle}`
       const fullDesc = `${titlePrefix} (${parsedPeople} orang) — ${breakdownText}`
 
-      const itemsJson = flattenSelectedItems(selectedTransactions, categoryMap)
+      const itemsJson = buildGroupedTransactionItems(
+        selectedTransactions,
+        categoryMap,
+      )
 
       let createdEventId = null
       const { data: createdEvent, error: eventErr } = await supabase
@@ -408,7 +414,10 @@ export default function ConvertToDebtModal({
     setIsSaving(true)
     setErrorMessage('')
     try {
-      const newItems = flattenSelectedItems(selectedTransactions, categoryMap)
+      const newItems = buildGroupedTransactionItems(
+        selectedTransactions,
+        categoryMap,
+      )
       const { newPerPerson } = await appendExpensesToSharedEvent({
         supabase,
         sharedEvent: selectedExistingEvent,

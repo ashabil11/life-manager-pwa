@@ -10,6 +10,7 @@ import {
   Receipt,
   RefreshCw,
   Users,
+  X,
 } from 'lucide-react'
 import { formatRupiah } from '../lib/format'
 import { isSupabaseConfigured, supabase } from '../lib/supabase'
@@ -30,6 +31,7 @@ export default function PublicSharedEventPage({ token }) {
   const [isLoading, setIsLoading] = useState(true)
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [copiedPayment, setCopiedPayment] = useState(false)
+  const [previewReceiptUrl, setPreviewReceiptUrl] = useState('')
 
   const fetchPublicEvent = useCallback(
     async (silent = false) => {
@@ -343,27 +345,115 @@ export default function PublicSharedEventPage({ token }) {
           )}
         </div>
 
-        {/* Rincian Belanja (Struk Digital) */}
+        {/* Rincian Belanja (Dikelompokkan per Transaksi / Backward-Compatible Flat) */}
         {items.length > 0 && (
           <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-2xs dark:border-slate-800/80 dark:bg-slate-900">
             <h2 className="inline-flex items-center gap-1.5 text-xs font-bold tracking-wide text-slate-500 uppercase dark:text-slate-400">
               <Receipt className="h-3.5 w-3.5" />
-              <span>Rincian Belanja ({items.length} item)</span>
+              <span>Rincian Belanja ({items.length})</span>
             </h2>
-            <div className="mt-3 space-y-2 border-b border-dashed border-slate-200 pb-3 dark:border-slate-700">
-              {items.map((item, idx) => (
-                <div
-                  key={`${item.name}-${idx}`}
-                  className="flex items-center justify-between gap-3 text-xs"
-                >
-                  <span className="truncate text-slate-700 dark:text-slate-300">
-                    {item.name}
-                  </span>
-                  <span className="shrink-0 font-semibold text-slate-900 dark:text-slate-100">
-                    {formatRupiah(item.amount)}
-                  </span>
-                </div>
-              ))}
+            <div className="mt-3 space-y-2.5 border-b border-dashed border-slate-200 pb-3 dark:border-slate-700">
+              {items.map((item, idx) => {
+                const isGrouped =
+                  Boolean(item?.title) || Array.isArray(item?.sub_items)
+                const label = item?.title || item?.name || `Item ${idx + 1}`
+                const amt = Number(item?.amount) || 0
+                const isNeg = amt < 0
+                const subItems = Array.isArray(item?.sub_items)
+                  ? item.sub_items
+                  : []
+
+                if (!isGrouped) {
+                  return (
+                    <div
+                      key={`${label}-${idx}`}
+                      className="flex items-center justify-between gap-3 text-xs"
+                    >
+                      <span className="truncate text-slate-700 dark:text-slate-300">
+                        {label}
+                      </span>
+                      <span
+                        className={`shrink-0 font-semibold ${
+                          isNeg
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-slate-900 dark:text-slate-100'
+                        }`}
+                      >
+                        {isNeg
+                          ? `-${formatRupiah(Math.abs(amt))}`
+                          : formatRupiah(amt)}
+                      </span>
+                    </div>
+                  )
+                }
+
+                return (
+                  <div
+                    key={`${item.transaction_id || label}-${idx}`}
+                    className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/50"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-bold text-slate-900 dark:text-white">
+                          {label}
+                        </p>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                          {item.date && (
+                            <span className="text-[10px] text-slate-400">
+                              {formatEventDate(item.date)}
+                            </span>
+                          )}
+                          {item.receipt_url && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewReceiptUrl(item.receipt_url)
+                              }
+                              className="inline-flex items-center gap-1 rounded-md bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 hover:bg-sky-200 dark:bg-sky-500/20 dark:text-sky-300"
+                            >
+                              <Receipt className="h-2.5 w-2.5" />
+                              <span>Lihat Nota</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <span className="shrink-0 text-xs font-extrabold text-slate-900 dark:text-slate-100">
+                        {formatRupiah(amt)}
+                      </span>
+                    </div>
+
+                    {subItems.length > 0 && (
+                      <div className="mt-2 space-y-1 border-t border-dashed border-slate-200 pt-2 dark:border-slate-700">
+                        {subItems.map((sub, sIdx) => {
+                          const sAmt = Number(sub?.amount) || 0
+                          const sNeg = sAmt < 0
+                          return (
+                            <div
+                              key={`${idx}-sub-${sIdx}`}
+                              className="flex items-center justify-between gap-2 text-[11px]"
+                            >
+                              <span className="truncate text-slate-600 dark:text-slate-300">
+                                • {sub?.name || `Item ${sIdx + 1}`}
+                              </span>
+                              <span
+                                className={`shrink-0 font-semibold ${
+                                  sNeg
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-slate-700 dark:text-slate-200'
+                                }`}
+                              >
+                                {sNeg
+                                  ? `-${formatRupiah(Math.abs(sAmt))}`
+                                  : formatRupiah(sAmt)}
+                              </span>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
             </div>
             <div className="mt-3 flex items-center justify-between text-sm font-extrabold text-slate-900 dark:text-white">
               <span>Total</span>
@@ -376,6 +466,35 @@ export default function PublicSharedEventPage({ token }) {
           Status pembayaran diperbarui otomatis secara real-time.
         </p>
       </div>
+
+      {/* Lightbox Foto Nota */}
+      {previewReceiptUrl && (
+        <div
+          onClick={() => setPreviewReceiptUrl('')}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-h-[90vh] max-w-2xl overflow-auto rounded-2xl bg-slate-900 p-2 shadow-2xl"
+          >
+            <button
+              type="button"
+              onClick={() => setPreviewReceiptUrl('')}
+              aria-label="Tutup foto nota"
+              className="absolute top-3 right-3 z-10 rounded-full bg-slate-900/80 p-2 text-white hover:bg-slate-800"
+            >
+              <X className="h-4 w-4" />
+            </button>
+            <img
+              src={previewReceiptUrl}
+              alt="Foto Nota Belanja"
+              className="max-h-[82vh] w-auto rounded-xl object-contain"
+            />
+          </div>
+        </div>
+      )}
     </div>
   )
 }

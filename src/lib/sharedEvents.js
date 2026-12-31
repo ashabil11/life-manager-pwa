@@ -1,3 +1,34 @@
+export function buildGroupedTransactionItems(transactions, categoryMap) {
+  return (transactions || []).map((tx) => {
+    const title =
+      (tx.description || '').trim() ||
+      categoryMap?.get(tx.category_id)?.name ||
+      'Pengeluaran'
+    const subItems = Array.isArray(tx.items_json)
+      ? tx.items_json
+          .map((sub) => {
+            const subName = (sub?.name || '').trim()
+            const subAmt = Math.round(Number(sub?.amount) || 0)
+            if (!subName || subAmt === 0) return null
+            return {
+              name: sub?.qty > 1 ? `${subName} ×${sub.qty}` : subName,
+              amount: subAmt,
+            }
+          })
+          .filter(Boolean)
+      : []
+
+    return {
+      transaction_id: tx.id || null,
+      title,
+      date: tx.transaction_date || null,
+      amount: Math.round(Number(tx.amount) || 0),
+      receipt_url: tx.receipt_url || null,
+      sub_items: subItems,
+    }
+  })
+}
+
 export function flattenTransactionsToItems(transactions, categoryMap) {
   const result = []
   for (const tx of transactions || []) {
@@ -29,12 +60,13 @@ export function flattenTransactionsToItems(transactions, categoryMap) {
 export function buildItemsBreakdownFromList(items) {
   if (!Array.isArray(items) || items.length === 0) return ''
   const parts = items.slice(0, 10).map((it) => {
+    const label = it?.title || it?.name || 'Item'
     const amt = Math.round(Number(it?.amount) || 0)
     const amtStr =
       amt < 0
         ? `-${Math.abs(amt).toLocaleString('id-ID')}`
         : amt.toLocaleString('id-ID')
-    return `${it?.name || 'Item'} (${amtStr})`
+    return `${label} (${amtStr})`
   })
   const extra = items.length > 10 ? `, +${items.length - 10} item lainnya` : ''
   return `Rincian (${items.length} item): ${parts.join(', ')}${extra}`

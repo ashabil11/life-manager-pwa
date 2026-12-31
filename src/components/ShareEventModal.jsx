@@ -6,15 +6,19 @@ import {
   Globe,
   Loader2,
   MessageCircle,
+  RefreshCw,
   Save,
   Share2,
   X,
 } from 'lucide-react'
 import { formatRupiah } from '../lib/format'
+import { buildGroupedTransactionItems } from '../lib/sharedEvents'
 import { supabase } from '../lib/supabase'
 
 function formatRupiahPlain(value) {
-  return `Rp ${Math.round(Number(value) || 0).toLocaleString('id-ID')}`
+  const num = Math.round(Number(value) || 0)
+  if (num < 0) return `-Rp ${Math.abs(num).toLocaleString('id-ID')}`
+  return `Rp ${num.toLocaleString('id-ID')}`
 }
 
 export default function ShareEventModal({ isOpen, onClose, sharedEventId }) {
@@ -25,6 +29,7 @@ export default function ShareEventModal({ isOpen, onClose, sharedEventId }) {
   const [paymentInfoInput, setPaymentInfoInput] = useState('')
   const [isSavingPaymentInfo, setIsSavingPaymentInfo] = useState(false)
   const [isTogglingPublic, setIsTogglingPublic] = useState(false)
+  const [isResyncing, setIsResyncing] = useState(false)
   const [copiedLink, setCopiedLink] = useState(false)
   const [copiedWa, setCopiedWa] = useState(false)
   const [savedNotice, setSavedNotice] = useState('')
@@ -107,7 +112,13 @@ export default function ShareEventModal({ isOpen, onClose, sharedEventId }) {
     if (items.length > 0) {
       lines.push('', '*Rincian Belanja:*')
       items.forEach((item) => {
-        lines.push(`- ${item.name}: ${formatRupiahPlain(item.amount)}`)
+        const label = item?.title || item?.name || 'Item'
+        lines.push(`- *${label}*: ${formatRupiahPlain(item.amount)}`)
+        if (Array.isArray(item?.sub_items) && item.sub_items.length > 0) {
+          item.sub_items.forEach((sub) => {
+            lines.push(`  • ${sub.name}: ${formatRupiahPlain(sub.amount)}`)
+          })
+        }
       })
     }
 
@@ -210,6 +221,72 @@ export default function ShareEventModal({ isOpen, onClose, sharedEventId }) {
       '_blank',
       'noopener,noreferrer',
     )
+  }
+
+  const handleResyncItemsFromTransactions = async () => {
+    if (!supabase || !eventData || isResyncing) return
+    setIsResyncing(true)
+    setErrorMessage('')
+    setSavedNotice('')
+    try {
+      const memberIds = members.map((m) => m.id)
+      let matchedTxs = []
+
+      if (memberIds.length > 0) {
+        const { data: byDebt } = await supabase
+          .from('transactions')
+          .select(
+            'id, description, amount, transaction_date, category_id, items_json, receipt_url',
+          )
+          .in('converted_to_debt_id', memberIds)
+          .order('transaction_date', { ascending: true })
+        matchedTxs = byDebt || []
+      }
+
+      if (matchedTxs.length === 0 && eventData.title) {
+        const { data: byTag } = await supabase
+          .from('transactions')
+          .select(
+            'id, description, amount, transaction_date, category_id, items_json, receipt_url',
+          )
+          .ilike('event_tag', eventData.title.trim())
+          .eq('type', 'expense')
+          .order('transaction_date', { ascending: true })
+        matchedTxs = byTag || []
+      }
+
+      if (matchedTxs.length === 0) {
+        setErrorMessage(
+          'Tidak ditemukan transaksi asli yang tertaut ke acara ini untuk disinkronkan.',
+        )
+        return
+      }
+
+      const { data: catData } = await supabase
+        .from('categories')
+        .select('id, name')
+      const cMap = new Map()
+      for (const c of catData || []) cMap.set(c.id, c)
+
+      const groupedItems = buildGroupedTransactionItems(matchedTxs, cMap)
+      const { error: updErr } = await supabase
+        .from('shared_events')
+        .update({ items_json: groupedItems })
+        .eq('id', eventData.id)
+      if (updErr) throw updErr
+
+      setEventData((prev) => ({ ...prev, items_json: groupedItems }))
+      setSavedNotice(
+        `Rincian disinkronkan (${groupedItems.length} transaksi lengkap dengan sub-item & foto nota)!`,
+      )
+      setTimeout(() => setSavedNotice(''), 3500)
+    } catch (err) {
+      setErrorMessage(
+        err?.message || 'Gagal menyinkronkan ulang rincian dari transaksi.',
+      )
+    } finally {
+      setIsResyncing(false)
+    }
   }
 
   return (
@@ -371,9 +448,24 @@ export default function ShareEventModal({ isOpen, onClose, sharedEventId }) {
 
             {/* Pratinjau Teks WA */}
             <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                Pratinjau Pesan Grup WhatsApp
-              </label>
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Pratinjau Pesan Grup WhatsApp
+                </label>
+                <button
+                  type="button"
+                  disabled={isResyncing}
+                  onClick={handleResyncItemsFromTransactions}
+                  className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-60 dark:bg-indigo-500/15 dark:text-indigo-300"
+                >
+                  <RefreshCw
+                    className={`h-3 w-3 ${isResyncing ? 'animate-spin' : ''}`}
+                  />
+                  <span>
+                    {isResyncing ? 'Menyinkronkan...' : 'Sinkron Ulang Rincian'}
+                  </span>
+                </button>
+              </div>
               <pre className="max-h-48 overflow-y-auto rounded-2xl border border-slate-200 bg-slate-50 p-3 font-sans text-[11px] leading-relaxed whitespace-pre-wrap text-slate-700 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200">
                 {waText}
               </pre>
