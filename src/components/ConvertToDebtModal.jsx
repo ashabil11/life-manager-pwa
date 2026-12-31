@@ -17,21 +17,47 @@ const isContactPickerSupported =
   'contacts' in navigator &&
   'ContactsManager' in window
 
+function flattenSelectedItems(transactions, categoryMap) {
+  const result = []
+  for (const tx of transactions || []) {
+    if (Array.isArray(tx.items_json) && tx.items_json.length > 0) {
+      for (const sub of tx.items_json) {
+        const subName = (sub?.name || '').trim()
+        const subAmt = Math.round(Number(sub?.amount) || 0)
+        if (subName && subAmt !== 0) {
+          result.push({
+            name: sub?.qty > 1 ? `${subName} ×${sub.qty}` : subName,
+            amount: subAmt,
+          })
+        }
+      }
+    } else {
+      const label =
+        (tx.description || '').trim() ||
+        categoryMap?.get(tx.category_id)?.name ||
+        'Pengeluaran'
+      result.push({
+        name: label,
+        amount: Math.round(Number(tx.amount) || 0),
+      })
+    }
+  }
+  return result
+}
+
 function buildItemsBreakdown(transactions, categoryMap) {
-  if (!transactions || transactions.length === 0) return ''
-  const parts = transactions.slice(0, 8).map((tx) => {
-    const label =
-      (tx.description || '').trim() ||
-      categoryMap?.get(tx.category_id)?.name ||
-      'Pengeluaran'
-    const amtStr = Number(tx.amount || 0).toLocaleString('id-ID')
-    return `${label} (${amtStr})`
+  const items = flattenSelectedItems(transactions, categoryMap)
+  if (items.length === 0) return ''
+  const parts = items.slice(0, 10).map((it) => {
+    const amtStr =
+      it.amount < 0
+        ? `-${Math.abs(it.amount).toLocaleString('id-ID')}`
+        : it.amount.toLocaleString('id-ID')
+    return `${it.name} (${amtStr})`
   })
   const extra =
-    transactions.length > 8
-      ? `, +${transactions.length - 8} item lainnya`
-      : ''
-  return `Rincian (${transactions.length} item): ${parts.join(', ')}${extra}`
+    items.length > 10 ? `, +${items.length - 10} item lainnya` : ''
+  return `Rincian (${items.length} item): ${parts.join(', ')}${extra}`
 }
 
 function generateShareToken(length = 12) {
@@ -265,13 +291,7 @@ export default function ConvertToDebtModal({
       const titlePrefix = `Patungan ${cleanTitle}`
       const fullDesc = `${titlePrefix} (${parsedPeople} orang) — ${breakdownText}`
 
-      const itemsJson = selectedTransactions.map((tx) => ({
-        name:
-          (tx.description || '').trim() ||
-          categoryMap?.get(tx.category_id)?.name ||
-          'Pengeluaran',
-        amount: Number(tx.amount) || 0,
-      }))
+      const itemsJson = flattenSelectedItems(selectedTransactions, categoryMap)
 
       let createdEventId = null
       const { data: createdEvent, error: eventErr } = await supabase

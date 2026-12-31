@@ -38,12 +38,16 @@ export default async function handler(req, res) {
   "merchant": string (nama toko/warung/SPBU/restoran/merchant, atau "" jika tidak terlihat),
   "category": string (pilih SATU yang paling cocok dari daftar berikut: [${categoryList}], atau "Lainnya" jika tidak ada yang cocok),
   "date": string atau null (tanggal transaksi format YYYY-MM-DD jika terlihat jelas di struk, atau null jika tidak terlihat),
-  "notes": string (ringkasan singkat nama toko + item utama yang dibeli, contoh: "Indomaret - Air mineral, roti")
+  "notes": string (judul ringkas transaksi, cukup nama toko/keperluan, contoh: "Belanja Indomaret"),
+  "items": [
+    { "name": string (nama barang/item atau "Diskon/Pajak/Ongkir"), "qty": number (jumlah unit, default 1), "amount": number (subtotal item dalam Rupiah; boleh negatif untuk diskon/voucher) }
+  ]
 }
 
 Aturan penting:
 - Fokus pada TOTAL AKHIR / GRAND TOTAL / TOTAL BAYAR (bukan subtotal sebelum diskon/pajak dan bukan uang kembalian).
 - Pastikan "amount" berupa angka (number), bukan string.
+- Jika rincian item terlihat di struk, masukkan semua item ke array "items" (jika ada diskon/potongan, masukkan dengan nilai amount negatif). Jika tidak ada rincian item yang jelas, kembalikan "items": [].
 - Jika gambar bukan struk atau angka total tidak terbaca sama sekali, set "amount": 0.`
 
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(apiKey)}`
@@ -116,6 +120,15 @@ Aturan penting:
       typeof parsed.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(parsed.date)
         ? parsed.date
         : null
+    const parsedItems = Array.isArray(parsed.items)
+      ? parsed.items
+          .map((item) => ({
+            name: typeof item?.name === 'string' ? item.name.trim() : '',
+            qty: Math.max(1, Math.round(Number(item?.qty) || 1)),
+            amount: Math.round(Number(item?.amount) || 0),
+          }))
+          .filter((item) => item.name && item.amount !== 0)
+      : []
 
     return res.status(200).json({
       amount: numericAmount,
@@ -126,6 +139,7 @@ Aturan penting:
           : 'Lainnya',
       date: validDate,
       notes: typeof parsed.notes === 'string' ? parsed.notes.trim() : '',
+      items: parsedItems,
     })
   } catch (err) {
     return res.status(500).json({

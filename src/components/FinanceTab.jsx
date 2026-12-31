@@ -125,6 +125,7 @@ export default function FinanceTab({
   const [isSavingBulkTag, setIsSavingBulkTag] = useState(false)
   const [isConvertModalOpen, setIsConvertModalOpen] = useState(false)
   const [sharingEventId, setSharingEventId] = useState(null)
+  const [expandedItemTxIds, setExpandedItemTxIds] = useState(() => new Set())
 
   useEffect(() => {
     onMultiSelectChange?.(isSelectMode)
@@ -1369,6 +1370,10 @@ export default function FinanceTab({
                   : categoryTitle
                 : ''
 
+              const subItems = Array.isArray(tx.items_json) ? tx.items_json : []
+              const hasSubItems = subItems.length > 0
+              const isItemsExpanded = expandedItemTxIds.has(tx.id)
+
               return (
                 <div
                   key={tx.id}
@@ -1377,7 +1382,7 @@ export default function FinanceTab({
                       toggleSelectTx(tx.id)
                     }
                   }}
-                  className={`flex items-center justify-between gap-3 rounded-2xl border p-3.5 shadow-2xs transition ${
+                  className={`rounded-2xl border p-3.5 shadow-2xs transition ${
                     isSelectMode && isExpense ? 'cursor-pointer' : ''
                   } ${
                     isSelected
@@ -1385,7 +1390,8 @@ export default function FinanceTab({
                       : 'border-slate-200/80 bg-white dark:border-slate-800/80 dark:bg-slate-900/90'
                   }`}
                 >
-                  <div className="flex min-w-0 items-start gap-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex min-w-0 items-start gap-3">
                     {isSelectMode && isExpense && (
                       <input
                         type="checkbox"
@@ -1419,7 +1425,8 @@ export default function FinanceTab({
                       </p>
                       {(secondaryBadge ||
                         tx.event_tag ||
-                        tx.converted_to_debt_id) && (
+                        tx.converted_to_debt_id ||
+                        hasSubItems) && (
                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
                           {secondaryBadge && (
                             <span
@@ -1431,6 +1438,26 @@ export default function FinanceTab({
                             >
                               {secondaryBadge}
                             </span>
+                          )}
+                          {hasSubItems && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                setExpandedItemTxIds((prev) => {
+                                  const next = new Set(prev)
+                                  if (next.has(tx.id)) next.delete(tx.id)
+                                  else next.add(tx.id)
+                                  return next
+                                })
+                              }}
+                              className="inline-flex items-center gap-0.5 rounded-md bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 transition hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300"
+                            >
+                              <span>
+                                {subItems.length} item{' '}
+                                {isItemsExpanded ? '▴' : '▾'}
+                              </span>
+                            </button>
                           )}
                           {tx.event_tag && (
                             <span className="inline-block rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
@@ -1514,6 +1541,41 @@ export default function FinanceTab({
                       )}
                     </button>
                   </div>
+                  </div>
+
+                  {hasSubItems && isItemsExpanded && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="mt-3 space-y-1.5 rounded-xl border border-dashed border-slate-200 bg-slate-50/80 px-3 py-2.5 text-xs dark:border-slate-700/80 dark:bg-slate-800/60"
+                    >
+                      {subItems.map((item, idx) => {
+                        const amt = Number(item?.amount) || 0
+                        const isDiscount = amt < 0
+                        return (
+                          <div
+                            key={`${tx.id}-item-${idx}`}
+                            className="flex items-center justify-between gap-3"
+                          >
+                            <span className="truncate text-slate-700 dark:text-slate-300">
+                              {item?.name || `Item ${idx + 1}`}
+                              {item?.qty > 1 ? ` ×${item.qty}` : ''}
+                            </span>
+                            <span
+                              className={`shrink-0 font-semibold ${
+                                isDiscount
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-slate-900 dark:text-slate-100'
+                              }`}
+                            >
+                              {isDiscount
+                                ? `-${formatRupiah(Math.abs(amt))}`
+                                : formatRupiah(amt)}
+                            </span>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
                 </div>
               )
             })}
