@@ -1155,6 +1155,8 @@ export default function FinanceTab({
               const noteText = isTransfer
                 ? transferMeta?.note
                 : tx.description
+              const trimmedNote = (noteText || '').trim()
+              const transferLabel = `Transfer: ${wallet?.name || 'Asal'} → ${destWallet?.name || 'Tujuan'}`
               const categoryTitle = category?.name
                 ? subCategory?.name
                   ? `${category.name} • ${subCategory.name}`
@@ -1163,19 +1165,27 @@ export default function FinanceTab({
                   ? 'Pemasukan'
                   : 'Pengeluaran'
 
+              const primaryTitle =
+                trimmedNote || (isTransfer ? transferLabel : categoryTitle)
+              const secondaryBadge = trimmedNote
+                ? isTransfer
+                  ? transferLabel
+                  : categoryTitle
+                : ''
+
               return (
                 <div
                   key={tx.id}
-                  className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-2xs"
+                  className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-2xs dark:border-slate-800/80 dark:bg-slate-900/90"
                 >
                   <div className="flex min-w-0 items-start gap-3">
                     <div
                       className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
                         isIncome
-                          ? 'bg-emerald-50 text-emerald-600'
+                          ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400'
                           : isTransfer
-                            ? 'bg-sky-50 text-sky-600'
-                            : 'bg-rose-50 text-rose-600'
+                            ? 'bg-sky-50 text-sky-600 dark:bg-sky-500/15 dark:text-sky-400'
+                            : 'bg-rose-50 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400'
                       }`}
                     >
                       {isIncome ? (
@@ -1187,17 +1197,23 @@ export default function FinanceTab({
                       )}
                     </div>
                     <div className="min-w-0">
-                      <p className="truncate text-sm font-semibold text-slate-900">
-                        {isTransfer
-                          ? `Transfer: ${wallet?.name || 'Asal'} → ${destWallet?.name || 'Tujuan'}`
-                          : categoryTitle}
+                      <p className="truncate text-sm font-semibold text-slate-900 dark:text-white">
+                        {primaryTitle}
                       </p>
-                      {noteText && (
-                        <p className="truncate text-xs text-slate-500">
-                          {noteText}
-                        </p>
+                      {secondaryBadge && (
+                        <div className="mt-0.5">
+                          <span
+                            className={`inline-block max-w-full truncate rounded-md px-1.5 py-0.5 text-[11px] font-medium ${
+                              isTransfer
+                                ? 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300'
+                                : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                            }`}
+                          >
+                            {secondaryBadge}
+                          </span>
+                        </div>
                       )}
-                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400 dark:text-slate-400">
                         <span>{formatShortDate(tx.transaction_date)}</span>
                         {!isTransfer && wallet && (
                           <span className="inline-flex items-center gap-1">
