@@ -52,7 +52,8 @@ export default function PlanningTab({
   onFinanceChanged,
   initialSubTab = null,
 }) {
-  const { activeWorkspace } = useWorkspace()
+  const { activeWorkspace, workspaces } = useWorkspace()
+  const primarySharedWorkspace = workspaces?.[0] || null
   const [subTab, setSubTab] = useState(initialSubTab || 'anggaran')
 
   useEffect(() => {
@@ -66,6 +67,7 @@ export default function PlanningTab({
 
   // Shared finance metadata
   const [wallets, setWallets] = useState([])
+  const [sharedWorkspaceWallets, setSharedWorkspaceWallets] = useState([])
   const [categories, setCategories] = useState([])
   const [monthExpenses, setMonthExpenses] = useState([])
 
@@ -110,6 +112,10 @@ export default function PlanningTab({
   const [debtSourceWalletId, setDebtSourceWalletId] = useState('')
   const [debtDestWalletId, setDebtDestWalletId] = useState('')
   const [debtAutoTransfer, setDebtAutoTransfer] = useState(true)
+  const [debtFromSharedSpace, setDebtFromSharedSpace] = useState(false)
+  const [debtSharedSourceWalletId, setDebtSharedSourceWalletId] = useState('')
+  const [debtPersonalDestWalletId, setDebtPersonalDestWalletId] = useState('')
+  const [debtCreditPersonalWallet, setDebtCreditPersonalWallet] = useState(true)
   const [piutangSourceWalletId, setPiutangSourceWalletId] = useState('')
   const [piutangAutoDeduct, setPiutangAutoDeduct] = useState(true)
   const [isSavingDebt, setIsSavingDebt] = useState(false)
@@ -236,6 +242,18 @@ export default function PlanningTab({
         setDebtPayments(dpData)
       } else {
         setDebtPayments([])
+      }
+
+      // Jika sedang di Mode Pribadi dan user tergabung di Ruang Bersama, ambil daftar dompet Ruang Bersama
+      if (!activeWorkspace && primarySharedWorkspace?.id) {
+        const { data: swData } = await supabase
+          .from('wallets')
+          .select('id, name, is_archived')
+          .eq('workspace_id', primarySharedWorkspace.id)
+          .order('created_at', { ascending: true })
+        setSharedWorkspaceWallets((swData ?? []).filter((w) => !w.is_archived))
+      } else {
+        setSharedWorkspaceWallets([])
       }
     } catch (err) {
       setErrorMessage(
@@ -503,6 +521,10 @@ export default function PlanningTab({
     setDebtSourceWalletId(wallets[0]?.id ?? '')
     setDebtDestWalletId(wallets[1]?.id ?? wallets[0]?.id ?? '')
     setDebtAutoTransfer(true)
+    setDebtFromSharedSpace(false)
+    setDebtSharedSourceWalletId(sharedWorkspaceWallets[0]?.id ?? '')
+    setDebtPersonalDestWalletId(wallets[0]?.id ?? '')
+    setDebtCreditPersonalWallet(wallets.length > 0)
     setPiutangSourceWalletId(wallets[0]?.id ?? '')
     setPiutangAutoDeduct(wallets.length > 0)
     setIsDebtModalOpen(true)
@@ -518,8 +540,18 @@ export default function PlanningTab({
       return
     }
 
+    const useCrossSpaceShared =
+      !activeWorkspace &&
+      debtType === 'hutang' &&
+      debtFromSharedSpace &&
+      Boolean(primarySharedWorkspace?.id) &&
+      Boolean(debtSharedSourceWalletId)
+
     const useInternalSource =
-      debtType === 'hutang' && debtFromInternalWallet && Boolean(debtSourceWalletId)
+      !useCrossSpaceShared &&
+      debtType === 'hutang' &&
+      debtFromInternalWallet &&
+      Boolean(debtSourceWalletId)
     const usePiutangDeduct =
       debtType === 'piutang' && piutangAutoDeduct && Boolean(piutangSourceWalletId)
 
@@ -533,6 +565,115 @@ export default function PlanningTab({
     setIsSavingDebt(true)
     setErrorMessage('')
     try {
+      // === ALUR KHUSUS: PINJAM DARI RUANG BERSAMA (SINKRON 2 ARAH) ===
+      if (useCrossSpaceShared) {
+        const actorName = primarySharedWorkspace.display_name || 'Pasangan'
+        const descSuffix = debtDescription.trim()
+          ? ` - ${debtDescription.trim()}`
+          : ''
+
+        // 1. Buat Piutang di Ruang Bersama
+        const { data: sharedPiutang, error: spErr } = await supabase
+          .from('debts')
+          .insert({
+            user_id: userId,
+            workspace_id: primarySharedWorkspace.id,
+            type: 'piutang',
+            person_name: `${actorName} - Pinjam Pribadi`,
+            amount: numericAmount,
+            paid_amount: 0,
+            source_wallet_id: debtSharedSourceWalletId,
+            linked_wallet_id: debtSharedSourceWalletId,
+            description: debtDescription.trim() || null,
+            due_date: debtDueDate || null,
+            status: 'unpaid',
+          })
+          .select('id')
+          .single()
+        if (spErr) throw spErr
+
+        // 2. Catat Pengeluaran di Dompet Ruang Bersama (saldo Ruang Bersama berkurang)
+        const { categoryId: expCatId, subcategoryId: expSubId } =
+          await resolveCategoryAndSub(
+            'expense',
+            'keuangan',
+            'lain',
+            'Lain-lain',
+          )
+        const { error: sharedTxErr } = await supabase
+          .from('transactions')
+          .insert({
+            user_id: userId,
+            workspace_id: primarySharedWorkspace.id,
+            created_by_name: actorName,
+            wallet_id: debtSharedSourceWalletId,
+            category_id: expCatId,
+            subcategory_id: expSubId,
+            type: 'expense',
+            amount: numericAmount,
+            transaction_date: getTodayDateString(),
+            description: `Pinjam Pribadi: ${actorName}${descSuffix}`,
+          })
+        if (sharedTxErr) throw sharedTxErr
+
+        // 3. Buat Utang di Ruang Pribadi yang tertaut ke Piutang Ruang Bersama
+        const { data: personalUtang, error: puErr } = await supabase
+          .from('debts')
+          .insert({
+            user_id: userId,
+            workspace_id: null,
+            type: 'hutang',
+            person_name: trimmedPerson,
+            amount: numericAmount,
+            paid_amount: 0,
+            linked_debt_id: sharedPiutang.id,
+            linked_wallet_id: debtSharedSourceWalletId,
+            description: debtDescription.trim() || null,
+            due_date: debtDueDate || null,
+            status: 'unpaid',
+          })
+          .select('id')
+          .single()
+        if (puErr) throw puErr
+
+        // 4. Tautkan balik linked_debt_id pada Piutang di Ruang Bersama
+        await supabase
+          .from('debts')
+          .update({ linked_debt_id: personalUtang.id })
+          .eq('id', sharedPiutang.id)
+
+        // 5. Jika "Masukkan dana ke dompet pribadi" aktif -> catat Pemasukan di Dompet Pribadi
+        if (debtCreditPersonalWallet && debtPersonalDestWalletId) {
+          const { categoryId: incCatId, subcategoryId: incSubId } =
+            await resolveCategoryAndSub(
+              'income',
+              'patungan',
+              'reimburse',
+              'Reimburse / Talangan',
+            )
+          const { error: pTxErr } = await supabase.from('transactions').insert({
+            user_id: userId,
+            workspace_id: null,
+            wallet_id: debtPersonalDestWalletId,
+            category_id: incCatId,
+            subcategory_id: incSubId,
+            type: 'income',
+            amount: numericAmount,
+            transaction_date: getTodayDateString(),
+            description: `Pinjam dari ${primarySharedWorkspace.name}${descSuffix}`,
+          })
+          if (pTxErr) throw pTxErr
+        }
+
+        onFinanceChanged?.()
+        setIsDebtModalOpen(false)
+        showToast(
+          `Pinjaman dari ${primarySharedWorkspace.name} berhasil dicatat & disinkronkan di kedua ruang!`,
+        )
+        await fetchPlanningData()
+        return
+      }
+
       const sourceWalletForRecord = useInternalSource
         ? debtSourceWalletId
         : debtType === 'piutang' && piutangSourceWalletId
@@ -916,11 +1057,85 @@ export default function PlanningTab({
         .eq('id', settlingDebt.id)
       if (updateErr) throw updateErr
 
+      // Sinkronisasi 2 arah lintas ruang (Pribadi <-> Ruang Bersama)
+      if (settlingDebt.linked_debt_id) {
+        const { data: linkedDebt } = await supabase
+          .from('debts')
+          .select('id, amount, paid_amount, workspace_id, person_name, type')
+          .eq('id', settlingDebt.linked_debt_id)
+          .maybeSingle()
+
+        if (linkedDebt) {
+          const prevLinkedPaid = Number(linkedDebt.paid_amount) || 0
+          const linkedTotalAmt = Number(linkedDebt.amount) || 0
+          const nextLinkedPaid = prevLinkedPaid + payAmount
+          const isLinkedFullyPaid = nextLinkedPaid >= linkedTotalAmt
+          let linkedTxId = null
+
+          // Jika user membayar Utang Pribadi -> kembalikan dana ke dompet Ruang Bersama
+          if (
+            !isPiutang &&
+            settleAutoRecord &&
+            settlingDebt.linked_wallet_id &&
+            linkedDebt.workspace_id
+          ) {
+            const { categoryId: incCatId, subcategoryId: incSubId } =
+              await resolveCategoryAndSub(
+                'income',
+                'patungan',
+                'reimburse',
+                'Reimburse / Talangan',
+              )
+            const { data: linkedTx } = await supabase
+              .from('transactions')
+              .insert({
+                user_id: userId,
+                wallet_id: settlingDebt.linked_wallet_id,
+                category_id: incCatId,
+                subcategory_id: incSubId,
+                type: 'income',
+                amount: payAmount,
+                transaction_date: payDate,
+                description: `Pengembalian Pinjaman (${isLinkedFullyPaid ? 'Lunas' : 'Cicilan'}): ${linkedDebt.person_name}`,
+                workspace_id: linkedDebt.workspace_id,
+                created_by_name: primarySharedWorkspace?.display_name || null,
+              })
+              .select('id')
+              .single()
+            linkedTxId = linkedTx?.id || null
+
+            await supabase.from('debt_payments').insert({
+              debt_id: linkedDebt.id,
+              user_id: userId,
+              wallet_id: settlingDebt.linked_wallet_id,
+              amount: payAmount,
+              admin_fee: 0,
+              payment_date: payDate,
+              transaction_id: linkedTxId,
+              workspace_id: linkedDebt.workspace_id,
+            })
+          }
+
+          await supabase
+            .from('debts')
+            .update({
+              paid_amount: nextLinkedPaid,
+              status: isLinkedFullyPaid ? 'paid' : 'unpaid',
+              paid_at: isLinkedFullyPaid ? new Date().toISOString() : null,
+            })
+            .eq('id', linkedDebt.id)
+        }
+      }
+
       setSettlingDebt(null)
       showToast(
-        isNowFullyPaid
-          ? `${isPiutang ? 'Piutang' : 'Utang'} ${settlingDebt.person_name} lunas & saldo diperbarui!`
-          : `Cicilan ${formatRupiah(payAmount)} untuk ${settlingDebt.person_name} berhasil dicatat!`,
+        settlingDebt.linked_debt_id
+          ? isNowFullyPaid
+            ? `${isPiutang ? 'Piutang' : 'Utang'} ${settlingDebt.person_name} lunas & tersinkron di kedua ruang!`
+            : `Cicilan ${formatRupiah(payAmount)} tercatat & tersinkron di kedua ruang!`
+          : isNowFullyPaid
+            ? `${isPiutang ? 'Piutang' : 'Utang'} ${settlingDebt.person_name} lunas & saldo diperbarui!`
+            : `Cicilan ${formatRupiah(payAmount)} untuk ${settlingDebt.person_name} berhasil dicatat!`,
       )
       await fetchPlanningData()
     } catch (err) {
@@ -1482,6 +1697,11 @@ export default function PlanningTab({
                           {sourceWallet && (
                             <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-semibold text-sky-700 dark:bg-sky-500/20 dark:text-sky-300">
                               Dari: {sourceWallet.name}
+                            </span>
+                          )}
+                          {debt.linked_debt_id && (
+                            <span className="rounded-full bg-fuchsia-100 px-2 py-0.5 text-[10px] font-semibold text-fuchsia-700 dark:bg-fuchsia-500/20 dark:text-fuchsia-300">
+                              Sinkron Ruang Bersama
                             </span>
                           )}
                           {isPaid && (
@@ -2379,8 +2599,119 @@ export default function PlanningTab({
                 </div>
               )}
 
+              {/* Opsi Pinjam dari Ruang Bersama (khusus Mode Pribadi & Utang) */}
+              {!activeWorkspace &&
+                debtType === 'hutang' &&
+                primarySharedWorkspace &&
+                sharedWorkspaceWallets.length > 0 && (
+                  <div className="space-y-2.5 rounded-2xl border border-fuchsia-200/80 bg-fuchsia-50/70 p-3 dark:border-fuchsia-500/30 dark:bg-fuchsia-500/10">
+                    <label className="flex cursor-pointer items-start gap-2.5 text-xs">
+                      <input
+                        type="checkbox"
+                        checked={debtFromSharedSpace}
+                        onChange={(e) => {
+                          const checked = e.target.checked
+                          setDebtFromSharedSpace(checked)
+                          if (checked) {
+                            setDebtFromInternalWallet(false)
+                            if (!debtPerson.trim()) {
+                              setDebtPerson(
+                                primarySharedWorkspace.name || 'Ruang Bersama',
+                              )
+                            }
+                            if (
+                              !debtSharedSourceWalletId &&
+                              sharedWorkspaceWallets[0]
+                            ) {
+                              setDebtSharedSourceWalletId(
+                                sharedWorkspaceWallets[0].id,
+                              )
+                            }
+                            if (!debtPersonalDestWalletId && wallets[0]) {
+                              setDebtPersonalDestWalletId(wallets[0].id)
+                            }
+                          }
+                        }}
+                        className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-fuchsia-600"
+                      />
+                      <span className="font-semibold text-fuchsia-900 dark:text-fuchsia-200">
+                        Pinjam dari Ruang Bersama ({primarySharedWorkspace.name})
+                      </span>
+                    </label>
+
+                    {debtFromSharedSpace && (
+                      <div className="space-y-2.5 pt-1">
+                        <div>
+                          <label className="mb-1 block text-[11px] font-semibold text-fuchsia-800 dark:text-fuchsia-300">
+                            Dompet Ruang Bersama (Sumber)
+                          </label>
+                          <select
+                            required
+                            value={debtSharedSourceWalletId}
+                            onChange={(e) =>
+                              setDebtSharedSourceWalletId(e.target.value)
+                            }
+                            className="w-full rounded-xl border border-fuchsia-200 bg-white px-2.5 py-2 text-xs text-slate-900 outline-none dark:border-fuchsia-500/40 dark:bg-slate-900 dark:text-slate-100"
+                          >
+                            {sharedWorkspaceWallets.map((w) => (
+                              <option key={w.id} value={w.id}>
+                                {w.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        {wallets.length > 0 && (
+                          <>
+                            <label className="flex cursor-pointer items-center gap-2 text-[11px] text-fuchsia-900 dark:text-fuchsia-200">
+                              <input
+                                type="checkbox"
+                                checked={debtCreditPersonalWallet}
+                                onChange={(e) =>
+                                  setDebtCreditPersonalWallet(e.target.checked)
+                                }
+                                className="h-3.5 w-3.5 rounded border-slate-300 accent-fuchsia-600"
+                              />
+                              <span>Masukkan dana ke dompet pribadi</span>
+                            </label>
+
+                            {debtCreditPersonalWallet && (
+                              <div>
+                                <label className="mb-1 block text-[11px] font-semibold text-fuchsia-800 dark:text-fuchsia-300">
+                                  Dompet Pribadi (Penerima)
+                                </label>
+                                <select
+                                  required
+                                  value={debtPersonalDestWalletId}
+                                  onChange={(e) =>
+                                    setDebtPersonalDestWalletId(e.target.value)
+                                  }
+                                  className="w-full rounded-xl border border-fuchsia-200 bg-white px-2.5 py-2 text-xs text-slate-900 outline-none dark:border-fuchsia-500/40 dark:bg-slate-900 dark:text-slate-100"
+                                >
+                                  {wallets.map((w) => (
+                                    <option key={w.id} value={w.id}>
+                                      {w.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            )}
+                          </>
+                        )}
+
+                        <p className="text-[11px] leading-relaxed text-fuchsia-700/90 dark:text-fuchsia-300/90">
+                          Otomatis mencatat Piutang & pengeluaran di Ruang
+                          Bersama, serta Utang di ruang Pribadi secara sinkron.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
+
               {/* Opsi Sumber Dana dari Dompet Sendiri (khusus Utang) */}
-              {debtType === 'hutang' && wallets.length > 0 && (
+              {debtType === 'hutang' &&
+                !debtFromSharedSpace &&
+                wallets.length > 0 && (
                 <div className="space-y-2.5 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-700/80 dark:bg-slate-800/60">
                   <label className="flex cursor-pointer items-start gap-2.5 text-xs">
                     <input
@@ -2511,6 +2842,18 @@ export default function PlanningTab({
               onSubmit={handleConfirmSettleDebt}
               className="mt-4 space-y-3.5"
             >
+              {settlingDebt.linked_debt_id && (
+                <div className="rounded-xl border border-fuchsia-200/80 bg-fuchsia-50/70 px-3 py-2.5 text-xs text-fuchsia-800 dark:border-fuchsia-500/30 dark:bg-fuchsia-500/10 dark:text-fuchsia-200">
+                  {settlingDebt.type === 'piutang'
+                    ? 'Sinkronisasi Aktif: Pembayaran ini akan otomatis memperbarui status Utang terkait di ruang Pribadi.'
+                    : `Otomatis dikembalikan ke dompet ${
+                        sharedWorkspaceWallets.find(
+                          (w) => w.id === settlingDebt.linked_wallet_id,
+                        )?.name || 'Ruang Bersama'
+                      } & memperbarui catatan Piutang di Ruang Bersama.`}
+                </div>
+              )}
+
               <div>
                 <div className="mb-1 flex items-center justify-between gap-2">
                   <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
