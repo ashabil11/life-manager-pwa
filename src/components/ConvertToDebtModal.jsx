@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Contact, Info, Loader2, Users, X } from 'lucide-react'
+import { Contact, Info, Loader2, Minus, Plus, Users, X } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import {
   formatNumberInput,
@@ -57,7 +57,7 @@ export default function ConvertToDebtModal({
 
   // Tab B: Bagi Rata (Patungan Event)
   const [eventName, setEventName] = useState('')
-  const [totalPeople, setTotalPeople] = useState(2)
+  const [totalPeopleInput, setTotalPeopleInput] = useState('2')
   const [includeSelf, setIncludeSelf] = useState(true)
   const [memberNames, setMemberNames] = useState([''])
   const [savedContacts, setSavedContacts] = useState([])
@@ -91,7 +91,7 @@ export default function ConvertToDebtModal({
       selectedTransactions.find((t) => t.event_tag)?.event_tag ||
       ''
     setEventName(inferredTag)
-    setTotalPeople(2)
+    setTotalPeopleInput('2')
     setIncludeSelf(true)
     setMemberNames([''])
 
@@ -122,17 +122,29 @@ export default function ConvertToDebtModal({
     activeWorkspace,
   ])
 
-  const billedCount = Math.max(1, includeSelf ? totalPeople - 1 : totalPeople)
+  const minPeople = includeSelf ? 2 : 1
+  const parsedPeople =
+    totalPeopleInput === '' ? 0 : parseInt(totalPeopleInput, 10)
+  const isPeopleValid =
+    !Number.isNaN(parsedPeople) && parsedPeople >= minPeople
+  const safePeopleCount = isPeopleValid ? parsedPeople : minPeople
+  const billedCount = Math.max(
+    1,
+    includeSelf ? safePeopleCount - 1 : safePeopleCount,
+  )
   const sharePerPerson =
-    totalPeople > 0 ? Math.round(totalSelectedAmount / totalPeople) : 0
+    isPeopleValid && parsedPeople > 0
+      ? Math.round(totalSelectedAmount / parsedPeople)
+      : 0
 
   useEffect(() => {
+    if (!isPeopleValid) return
     setMemberNames((prev) => {
       const next = [...prev]
       while (next.length < billedCount) next.push('')
       return next.slice(0, billedCount)
     })
-  }, [billedCount])
+  }, [billedCount, isPeopleValid])
 
   if (!isOpen) return null
 
@@ -216,6 +228,10 @@ export default function ConvertToDebtModal({
   const handleSubmitSplit = async (e) => {
     e.preventDefault()
     if (!supabase || !userId || isSaving) return
+    if (!isPeopleValid) {
+      setErrorMessage(`Jumlah orang minimal ${minPeople} orang.`)
+      return
+    }
 
     const validMembers = memberNames.map((n) => n.trim()).filter(Boolean)
     if (validMembers.length === 0) {
@@ -233,7 +249,7 @@ export default function ConvertToDebtModal({
       const titlePrefix = eventName.trim()
         ? `Patungan ${eventName.trim()}`
         : 'Patungan Acara'
-      const fullDesc = `${titlePrefix} (${totalPeople} orang) — ${breakdownText}`
+      const fullDesc = `${titlePrefix} (${parsedPeople} orang) — ${breakdownText}`
 
       const payloads = validMembers.map((name) => ({
         user_id: userId,
@@ -482,20 +498,54 @@ export default function ConvertToDebtModal({
                 <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
                   Jumlah Orang
                 </label>
-                <input
-                  type="number"
-                  min={includeSelf ? 2 : 1}
-                  max={30}
-                  value={totalPeople}
-                  onChange={(e) => {
-                    const val = Math.max(
-                      includeSelf ? 2 : 1,
-                      Math.min(30, Number(e.target.value) || 1),
-                    )
-                    setTotalPeople(val)
-                  }}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-                />
+                <div
+                  className={`flex items-center overflow-hidden rounded-xl border bg-slate-50 dark:bg-slate-800 ${
+                    !isPeopleValid
+                      ? 'border-rose-400 dark:border-rose-500/70'
+                      : 'border-slate-200 focus-within:border-slate-900 dark:border-slate-700 dark:focus-within:border-emerald-500'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    aria-label="Kurangi jumlah orang"
+                    disabled={parsedPeople <= minPeople}
+                    onClick={() => {
+                      const next = Math.max(minPeople, (parsedPeople || minPeople) - 1)
+                      setTotalPeopleInput(String(next))
+                    }}
+                    className="flex h-9 w-9 shrink-0 items-center justify-center text-slate-600 transition hover:bg-slate-200/70 disabled:cursor-not-allowed disabled:opacity-40 dark:text-slate-300 dark:hover:bg-slate-700"
+                  >
+                    <Minus className="h-3.5 w-3.5" />
+                  </button>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    aria-label="Jumlah Orang"
+                    value={totalPeopleInput}
+                    onChange={(e) => {
+                      const digitsOnly = e.target.value.replace(/\D/g, '')
+                      setTotalPeopleInput(digitsOnly)
+                    }}
+                    placeholder={String(minPeople)}
+                    className="w-full min-w-0 bg-transparent px-1 py-2 text-center text-sm font-semibold text-slate-900 focus:outline-none dark:text-slate-100"
+                  />
+                  <button
+                    type="button"
+                    aria-label="Tambah jumlah orang"
+                    onClick={() => {
+                      const next = (parsedPeople || 0) + 1
+                      setTotalPeopleInput(String(next))
+                    }}
+                    className="flex h-9 w-9 shrink-0 items-center justify-center text-slate-600 transition hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-slate-700"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                {!isPeopleValid && (
+                  <p className="mt-1 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                    Minimal {minPeople} orang
+                  </p>
+                )}
               </div>
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
@@ -515,9 +565,7 @@ export default function ConvertToDebtModal({
                 type="checkbox"
                 checked={includeSelf}
                 onChange={(e) => {
-                  const checked = e.target.checked
-                  setIncludeSelf(checked)
-                  if (checked && totalPeople < 2) setTotalPeople(2)
+                  setIncludeSelf(e.target.checked)
                 }}
                 className="h-4 w-4 rounded border-slate-300 accent-emerald-600"
               />
@@ -525,17 +573,30 @@ export default function ConvertToDebtModal({
             </label>
 
             {/* Hasil Hitung Otomatis */}
-            <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/70 px-3.5 py-2.5 text-xs dark:border-emerald-500/30 dark:bg-emerald-500/10">
-              <p className="text-emerald-800 dark:text-emerald-200">
-                Total{' '}
-                <span className="font-bold">
-                  {formatRupiah(totalSelectedAmount)}
-                </span>{' '}
-                ÷ <span className="font-bold">{totalPeople} orang</span> ={' '}
-                <span className="text-sm font-extrabold text-emerald-700 dark:text-emerald-300">
-                  {formatRupiah(sharePerPerson)} / orang
-                </span>
-              </p>
+            <div
+              className={`rounded-xl border px-3.5 py-2.5 text-xs transition ${
+                isPeopleValid
+                  ? 'border-emerald-200/80 bg-emerald-50/70 dark:border-emerald-500/30 dark:bg-emerald-500/10'
+                  : 'border-slate-200 bg-slate-50 opacity-60 dark:border-slate-700 dark:bg-slate-800/60'
+              }`}
+            >
+              {isPeopleValid ? (
+                <p className="text-emerald-800 dark:text-emerald-200">
+                  Total{' '}
+                  <span className="font-bold">
+                    {formatRupiah(totalSelectedAmount)}
+                  </span>{' '}
+                  ÷ <span className="font-bold">{parsedPeople} orang</span> ={' '}
+                  <span className="text-sm font-extrabold text-emerald-700 dark:text-emerald-300">
+                    {formatRupiah(sharePerPerson)} / orang
+                  </span>
+                </p>
+              ) : (
+                <p className="text-slate-500 dark:text-slate-400">
+                  Masukkan minimal {minPeople} orang untuk melihat hitungan per
+                  orang.
+                </p>
+              )}
             </div>
 
             {/* Daftar Anggota yang Ditagih */}
@@ -564,7 +625,7 @@ export default function ConvertToDebtModal({
                   ))}
                 </div>
               )}
-              <div className="space-y-2">
+              <div className="max-h-56 space-y-2 overflow-y-auto pr-1">
                 {memberNames.map((name, idx) => (
                   <div key={idx} className="flex items-center gap-2">
                     <input
@@ -598,16 +659,18 @@ export default function ConvertToDebtModal({
 
             <button
               type="submit"
-              disabled={isSaving}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 py-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60 dark:bg-emerald-600 dark:hover:bg-emerald-500"
+              disabled={isSaving || !isPeopleValid}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 py-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-emerald-600 dark:hover:bg-emerald-500"
             >
               {isSaving ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
+              ) : isPeopleValid ? (
                 <span>
                   Buat {billedCount} Catatan Piutang @{' '}
                   {formatRupiah(sharePerPerson)}
                 </span>
+              ) : (
+                <span>Buat Catatan Piutang</span>
               )}
             </button>
           </form>
