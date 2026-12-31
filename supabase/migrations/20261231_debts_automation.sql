@@ -63,3 +63,7 @@ BEGIN
       );
   END IF;
 END $$;
+
+-- Pastikan kolom notes tersedia pada debt_payments
+ALTER TABLE public.debt_payments
+  ADD COLUMN IF NOT EXISTS notes text;

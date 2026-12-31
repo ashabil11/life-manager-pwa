@@ -96,6 +96,9 @@ export default function PlanningTab({
 
   // 3. Debts state
   const [debts, setDebts] = useState([])
+  const [debtPayments, setDebtPayments] = useState([])
+  const [expandedDebtPaymentsId, setExpandedDebtPaymentsId] = useState(null)
+  const [deletingPaymentId, setDeletingPaymentId] = useState(null)
   const [debtFilter, setDebtFilter] = useState('unpaid')
   const [isDebtModalOpen, setIsDebtModalOpen] = useState(false)
   const [debtType, setDebtType] = useState('hutang')
@@ -107,6 +110,8 @@ export default function PlanningTab({
   const [debtSourceWalletId, setDebtSourceWalletId] = useState('')
   const [debtDestWalletId, setDebtDestWalletId] = useState('')
   const [debtAutoTransfer, setDebtAutoTransfer] = useState(true)
+  const [piutangSourceWalletId, setPiutangSourceWalletId] = useState('')
+  const [piutangAutoDeduct, setPiutangAutoDeduct] = useState(true)
   const [isSavingDebt, setIsSavingDebt] = useState(false)
 
   // Settle / Bayar Cicilan Debt modal
@@ -218,6 +223,20 @@ export default function PlanningTab({
       setGoals(goalsRes.data ?? [])
       setDebts(debtsRes.data ?? [])
       setBills(billsRes.data ?? [])
+
+      // Ambil riwayat cicilan (best-effort jika tabel debt_payments sudah dimigrasi)
+      const { data: dpData, error: dpErr } = await applyWorkspaceScope(
+        supabase.from('debt_payments').select('*'),
+        userId,
+        activeWorkspace,
+      )
+        .order('payment_date', { ascending: false })
+        .order('created_at', { ascending: false })
+      if (!dpErr && dpData) {
+        setDebtPayments(dpData)
+      } else {
+        setDebtPayments([])
+      }
     } catch (err) {
       setErrorMessage(
         err?.message || 'Gagal memuat data perencanaan dari Supabase.',
@@ -484,6 +503,8 @@ export default function PlanningTab({
     setDebtSourceWalletId(wallets[0]?.id ?? '')
     setDebtDestWalletId(wallets[1]?.id ?? wallets[0]?.id ?? '')
     setDebtAutoTransfer(true)
+    setPiutangSourceWalletId(wallets[0]?.id ?? '')
+    setPiutangAutoDeduct(wallets.length > 0)
     setIsDebtModalOpen(true)
   }
 
@@ -499,6 +520,8 @@ export default function PlanningTab({
 
     const useInternalSource =
       debtType === 'hutang' && debtFromInternalWallet && Boolean(debtSourceWalletId)
+    const usePiutangDeduct =
+      debtType === 'piutang' && piutangAutoDeduct && Boolean(piutangSourceWalletId)
 
     if (useInternalSource && debtAutoTransfer) {
       if (!debtDestWalletId || debtDestWalletId === debtSourceWalletId) {
@@ -510,13 +533,19 @@ export default function PlanningTab({
     setIsSavingDebt(true)
     setErrorMessage('')
     try {
+      const sourceWalletForRecord = useInternalSource
+        ? debtSourceWalletId
+        : debtType === 'piutang' && piutangSourceWalletId
+          ? piutangSourceWalletId
+          : null
+
       const { error } = await supabase.from('debts').insert({
         user_id: userId,
         type: debtType,
         person_name: trimmedPerson,
         amount: numericAmount,
         paid_amount: 0,
-        source_wallet_id: useInternalSource ? debtSourceWalletId : null,
+        source_wallet_id: sourceWalletForRecord,
         description: debtDescription.trim() || null,
         due_date: debtDueDate || null,
         status: 'unpaid',
@@ -524,7 +553,7 @@ export default function PlanningTab({
       })
       if (error) throw error
 
-      // Jika bersumber dari dompet sendiri & auto-transfer aktif, buat transaksi transfer sekarang
+      // 1. Jika Utang bersumber dari dompet sendiri & auto-transfer aktif -> buat Transfer
       if (useInternalSource && debtAutoTransfer && debtDestWalletId) {
         const srcName =
           wallets.find((w) => w.id === debtSourceWalletId)?.name || 'Dompet'
@@ -545,11 +574,39 @@ export default function PlanningTab({
         onFinanceChanged?.()
       }
 
+      // 2. Jika Piutang & otomatis potong saldo dompet sumber -> buat Expense (Keuangan & Lainnya -> Lain-lain)
+      if (usePiutangDeduct) {
+        const { categoryId, subcategoryId } = await resolveCategoryAndSub(
+          'expense',
+          'keuangan',
+          'lain',
+          'Lain-lain',
+        )
+        const descSuffix = debtDescription.trim()
+          ? ` - ${debtDescription.trim()}`
+          : ''
+        const { error: txErr } = await supabase.from('transactions').insert({
+          user_id: userId,
+          wallet_id: piutangSourceWalletId,
+          category_id: categoryId,
+          subcategory_id: subcategoryId,
+          type: 'expense',
+          amount: numericAmount,
+          transaction_date: getTodayDateString(),
+          description: `Talangan / Piutang: ${trimmedPerson}${descSuffix}`,
+          ...getWorkspaceFields(activeWorkspace, true),
+        })
+        if (txErr) throw txErr
+        onFinanceChanged?.()
+      }
+
       setIsDebtModalOpen(false)
       showToast(
         useInternalSource && debtAutoTransfer
           ? 'Utang dicatat & transfer saldo berhasil dibuat!'
-          : 'Catatan utang/piutang disimpan.',
+          : usePiutangDeduct
+            ? 'Piutang dicatat & saldo dompet sumber otomatis dipotong!'
+            : 'Catatan utang/piutang disimpan.',
       )
       await fetchPlanningData()
     } catch (err) {
@@ -567,6 +624,67 @@ export default function PlanningTab({
       setDebts((prev) => prev.filter((d) => d.id !== id))
     } catch (err) {
       setErrorMessage(err?.message || 'Gagal menghapus catatan.')
+    }
+  }
+
+  const paymentsByDebtId = useMemo(() => {
+    const map = {}
+    for (const p of debtPayments) {
+      if (!map[p.debt_id]) map[p.debt_id] = []
+      map[p.debt_id].push(p)
+    }
+    return map
+  }, [debtPayments])
+
+  const handleDeleteDebtPayment = async (debt, payment) => {
+    if (!supabase || deletingPaymentId) return
+    setDeletingPaymentId(payment.id)
+    setErrorMessage('')
+    try {
+      // Hapus transaksi terkait jika ada
+      if (payment.transaction_id) {
+        const { error: txErr } = await supabase
+          .from('transactions')
+          .delete()
+          .eq('id', payment.transaction_id)
+        if (txErr) throw txErr
+      }
+      if (payment.admin_transaction_id) {
+        await supabase
+          .from('transactions')
+          .delete()
+          .eq('id', payment.admin_transaction_id)
+      }
+
+      // Hapus baris cicilan
+      const { error: dpErr } = await supabase
+        .from('debt_payments')
+        .delete()
+        .eq('id', payment.id)
+      if (dpErr) throw dpErr
+
+      // Kurangi paid_amount dan kembalikan status ke unpaid
+      const nextPaid = Math.max(
+        0,
+        (Number(debt.paid_amount) || 0) - (Number(payment.amount) || 0),
+      )
+      const { error: updErr } = await supabase
+        .from('debts')
+        .update({
+          paid_amount: nextPaid,
+          status: 'unpaid',
+          paid_at: null,
+        })
+        .eq('id', debt.id)
+      if (updErr) throw updErr
+
+      onFinanceChanged?.()
+      showToast('Cicilan dibatalkan & saldo dompet dikembalikan.')
+      await fetchPlanningData()
+    } catch (err) {
+      setErrorMessage(err?.message || 'Gagal membatalkan cicilan.')
+    } finally {
+      setDeletingPaymentId(null)
     }
   }
 
@@ -625,9 +743,20 @@ export default function PlanningTab({
     const payAmount = Number(settleAmount) || 0
     const adminFee = Number(settleAdminFee) || 0
     const payDate = settleDate || getTodayDateString()
+    const remainingAmt = Math.max(
+      0,
+      (Number(settlingDebt.amount) || 0) -
+        (Number(settlingDebt.paid_amount) || 0),
+    )
 
     if (payAmount <= 0) {
       setErrorMessage('Nominal pembayaran harus lebih dari 0.')
+      return
+    }
+    if (remainingAmt > 0 && payAmount > remainingAmt) {
+      setErrorMessage(
+        `Nominal tidak boleh melebihi sisa (${formatRupiah(remainingAmt)}).`,
+      )
       return
     }
     if (settleAutoRecord && !settleWalletId) {
@@ -636,6 +765,7 @@ export default function PlanningTab({
     }
     if (
       settleAutoRecord &&
+      settlingDebt.type !== 'piutang' &&
       settlingDebt.source_wallet_id &&
       settleWalletId === settlingDebt.source_wallet_id
     ) {
@@ -649,6 +779,9 @@ export default function PlanningTab({
     setErrorMessage('')
     try {
       const isPiutang = settlingDebt.type === 'piutang'
+      const willBeFull =
+        (Number(settlingDebt.paid_amount) || 0) + payAmount >=
+        (Number(settlingDebt.amount) || 0)
       let mainTxId = null
       let adminTxId = null
 
@@ -670,7 +803,7 @@ export default function PlanningTab({
               type: 'income',
               amount: payAmount,
               transaction_date: payDate,
-              description: `Pelunasan Piutang - ${settlingDebt.person_name}${settlingDebt.description ? ` (${settlingDebt.description})` : ''}`,
+              description: `Bayar Piutang (${willBeFull ? 'Lunas' : 'Cicilan'}): ${settlingDebt.person_name}`,
               ...getWorkspaceFields(activeWorkspace, true),
             })
             .select('id')
@@ -1380,10 +1513,11 @@ export default function PlanningTab({
                     {/* Progress Cicilan jika sudah dibayar sebagian */}
                     {paidAmt > 0 && !isPaid && (
                       <div className="mt-2.5">
-                        <div className="flex items-center justify-between text-[11px]">
+                        <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
                           <span className="font-medium text-slate-500 dark:text-slate-400">
                             Terbayar {displayMoney(paidAmt)} /{' '}
-                            {displayMoney(totalAmt)}
+                            {displayMoney(totalAmt)} • Sisa{' '}
+                            {displayMoney(remainingAmt)}
                           </span>
                           <span className="font-semibold text-emerald-600 dark:text-emerald-400">
                             {paidPct}%
@@ -1425,10 +1559,76 @@ export default function PlanningTab({
                           className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 transition hover:border-slate-900 hover:bg-slate-900 hover:text-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-emerald-500 dark:hover:bg-emerald-600 dark:hover:text-white"
                         >
                           <CheckCircle2 className="h-3.5 w-3.5" />
-                          <span>Bayar / Cicil</span>
+                          <span>
+                            {isPiutang ? 'Terima / Cicil' : 'Bayar / Cicil'}
+                          </span>
                         </button>
                       )}
                     </div>
+
+                    {/* Accordion Riwayat Cicilan */}
+                    {(() => {
+                      const history = paymentsByDebtId[debt.id] || []
+                      if (history.length === 0) return null
+                      const isExpanded = expandedDebtPaymentsId === debt.id
+                      return (
+                        <div className="mt-3 border-t border-slate-100 pt-2.5 dark:border-slate-800">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedDebtPaymentsId(
+                                isExpanded ? null : debt.id,
+                              )
+                            }
+                            className="text-[11px] font-semibold text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200"
+                          >
+                            {isExpanded
+                              ? 'Sembunyikan Riwayat Cicilan ▲'
+                              : `Lihat Riwayat Cicilan (${history.length}) ▼`}
+                          </button>
+                          {isExpanded && (
+                            <div className="mt-2 space-y-1.5">
+                              {history.map((pay) => {
+                                const wName =
+                                  wallets.find((w) => w.id === pay.wallet_id)
+                                    ?.name || 'Dompet'
+                                return (
+                                  <div
+                                    key={pay.id}
+                                    className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-2.5 py-1.5 text-[11px] dark:bg-slate-800/70"
+                                  >
+                                    <div className="min-w-0">
+                                      <p className="font-semibold text-slate-800 dark:text-slate-200">
+                                        {displayMoney(pay.amount)} • {wName}
+                                      </p>
+                                      <p className="text-[10px] text-slate-400">
+                                        {formatShortDate(pay.payment_date)}
+                                      </p>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      disabled={deletingPaymentId === pay.id}
+                                      onClick={() =>
+                                        handleDeleteDebtPayment(debt, pay)
+                                      }
+                                      title="Batalkan cicilan ini"
+                                      aria-label="Batalkan cicilan"
+                                      className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50 dark:hover:bg-rose-500/15 dark:hover:text-rose-400"
+                                    >
+                                      {deletingPaymentId === pay.id ? (
+                                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                      ) : (
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                      )}
+                                    </button>
+                                  </div>
+                                )
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })()}
                   </div>
                 )
               })}
@@ -2095,13 +2295,15 @@ export default function PlanningTab({
                     Nominal (Rp)
                   </label>
                   <input
-                    type="number"
-                    min="1"
+                    type="text"
+                    inputMode="numeric"
                     required
-                    value={debtAmount}
-                    onChange={(e) => setDebtAmount(e.target.value)}
-                    placeholder="100000"
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none"
+                    value={formatNumberInput(debtAmount)}
+                    onChange={(e) =>
+                      setDebtAmount(e.target.value.replace(/\D/g, ''))
+                    }
+                    placeholder="100.000"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                   />
                 </div>
                 <div>
@@ -2129,6 +2331,53 @@ export default function PlanningTab({
                   className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                 />
               </div>
+
+              {Number(debtAmount) > 0 && (
+                <p className="-mt-2 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                  Terbaca: {terbilangRupiah(Number(debtAmount))}
+                </p>
+              )}
+
+              {/* Opsi Potong Saldo Dompet Sumber (khusus Piutang) */}
+              {debtType === 'piutang' && wallets.length > 0 && (
+                <div className="space-y-2.5 rounded-2xl border border-emerald-200/80 bg-emerald-50/50 p-3 dark:border-emerald-500/30 dark:bg-emerald-500/10">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                      Dompet Sumber (Opsional)
+                    </label>
+                    <select
+                      value={piutangSourceWalletId}
+                      onChange={(e) =>
+                        setPiutangSourceWalletId(e.target.value)
+                      }
+                      className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900 outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                    >
+                      <option value="">— Tanpa dompet sumber —</option>
+                      {wallets.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {piutangSourceWalletId && (
+                    <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-700 dark:text-emerald-200">
+                      <input
+                        type="checkbox"
+                        checked={piutangAutoDeduct}
+                        onChange={(e) =>
+                          setPiutangAutoDeduct(e.target.checked)
+                        }
+                        className="h-4 w-4 rounded border-slate-300 accent-emerald-600"
+                      />
+                      <span className="font-medium">
+                        Otomatis potong saldo dompet ini
+                      </span>
+                    </label>
+                  )}
+                </div>
+              )}
 
               {/* Opsi Sumber Dana dari Dompet Sendiri (khusus Utang) */}
               {debtType === 'hutang' && wallets.length > 0 && (
@@ -2263,9 +2512,27 @@ export default function PlanningTab({
               className="mt-4 space-y-3.5"
             >
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                  Nominal Bayar (Rp)
-                </label>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    {settlingDebt.type === 'piutang'
+                      ? 'Nominal Diterima (Rp)'
+                      : 'Nominal Bayar (Rp)'}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const rem = Math.max(
+                        0,
+                        (Number(settlingDebt.amount) || 0) -
+                          (Number(settlingDebt.paid_amount) || 0),
+                      )
+                      setSettleAmount(String(rem))
+                    }}
+                    className="text-[11px] font-semibold text-emerald-600 hover:underline dark:text-emerald-400"
+                  >
+                    Bayar Lunas
+                  </button>
+                </div>
                 <input
                   type="text"
                   inputMode="numeric"
