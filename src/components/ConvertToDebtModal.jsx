@@ -1,0 +1,618 @@
+import { useEffect, useMemo, useState } from 'react'
+import { Contact, Info, Loader2, Users, X } from 'lucide-react'
+import { supabase } from '../lib/supabase'
+import {
+  formatNumberInput,
+  formatRupiah,
+  terbilangRupiah,
+} from '../lib/format'
+import {
+  applyWorkspaceScope,
+  getWorkspaceFields,
+} from '../context/WorkspaceContext'
+
+const isContactPickerSupported =
+  typeof navigator !== 'undefined' &&
+  typeof window !== 'undefined' &&
+  'contacts' in navigator &&
+  'ContactsManager' in window
+
+function buildItemsBreakdown(transactions, categoryMap) {
+  if (!transactions || transactions.length === 0) return ''
+  const parts = transactions.slice(0, 8).map((tx) => {
+    const label =
+      (tx.description || '').trim() ||
+      categoryMap?.get(tx.category_id)?.name ||
+      'Pengeluaran'
+    const amtStr = Number(tx.amount || 0).toLocaleString('id-ID')
+    return `${label} (${amtStr})`
+  })
+  const extra =
+    transactions.length > 8
+      ? `, +${transactions.length - 8} item lainnya`
+      : ''
+  return `Rincian (${transactions.length} item): ${parts.join(', ')}${extra}`
+}
+
+export default function ConvertToDebtModal({
+  isOpen,
+  onClose,
+  selectedTransactions = [],
+  categoryMap,
+  defaultEventTag = '',
+  userId,
+  activeWorkspace,
+  onConverted,
+}) {
+  const [activeTab, setActiveTab] = useState('single') // 'single' | 'split'
+  const [isSaving, setIsSaving] = useState(false)
+  const [errorMessage, setErrorMessage] = useState('')
+
+  // Tab A: 1 Catatan Piutang / Utang
+  const [debtType, setDebtType] = useState('piutang')
+  const [personName, setPersonName] = useState('')
+  const [amountInput, setAmountInput] = useState('')
+  const [dueDate, setDueDate] = useState('')
+  const [description, setDescription] = useState('')
+
+  // Tab B: Bagi Rata (Patungan Event)
+  const [eventName, setEventName] = useState('')
+  const [totalPeople, setTotalPeople] = useState(2)
+  const [includeSelf, setIncludeSelf] = useState(true)
+  const [memberNames, setMemberNames] = useState([''])
+  const [savedContacts, setSavedContacts] = useState([])
+
+  const totalSelectedAmount = useMemo(
+    () =>
+      selectedTransactions.reduce(
+        (sum, tx) => sum + (Number(tx.amount) || 0),
+        0,
+      ),
+    [selectedTransactions],
+  )
+
+  const breakdownText = useMemo(
+    () => buildItemsBreakdown(selectedTransactions, categoryMap),
+    [selectedTransactions, categoryMap],
+  )
+
+  useEffect(() => {
+    if (!isOpen) return
+    setErrorMessage('')
+    setActiveTab('single')
+    setDebtType('piutang')
+    setPersonName('')
+    setAmountInput(String(Math.round(totalSelectedAmount)))
+    setDueDate('')
+    setDescription(breakdownText)
+
+    const inferredTag =
+      defaultEventTag ||
+      selectedTransactions.find((t) => t.event_tag)?.event_tag ||
+      ''
+    setEventName(inferredTag)
+    setTotalPeople(2)
+    setIncludeSelf(true)
+    setMemberNames([''])
+
+    // Ambil saran nama orang dari catatan debts sebelumnya
+    if (supabase && userId) {
+      applyWorkspaceScope(
+        supabase.from('debts').select('person_name'),
+        userId,
+        activeWorkspace,
+      ).then(({ data }) => {
+        const unique = Array.from(
+          new Set(
+            (data || [])
+              .map((d) => (d.person_name || '').trim())
+              .filter(Boolean),
+          ),
+        ).sort()
+        setSavedContacts(unique.slice(0, 10))
+      })
+    }
+  }, [
+    isOpen,
+    totalSelectedAmount,
+    breakdownText,
+    defaultEventTag,
+    selectedTransactions,
+    userId,
+    activeWorkspace,
+  ])
+
+  const billedCount = Math.max(1, includeSelf ? totalPeople - 1 : totalPeople)
+  const sharePerPerson =
+    totalPeople > 0 ? Math.round(totalSelectedAmount / totalPeople) : 0
+
+  useEffect(() => {
+    setMemberNames((prev) => {
+      const next = [...prev]
+      while (next.length < billedCount) next.push('')
+      return next.slice(0, billedCount)
+    })
+  }, [billedCount])
+
+  if (!isOpen) return null
+
+  const handlePickContact = async (index) => {
+    if (!isContactPickerSupported) return
+    try {
+      const contacts = await navigator.contacts.select(['name'], {
+        multiple: false,
+      })
+      const pickedName = contacts?.[0]?.name?.[0]
+      if (pickedName) {
+        if (index === -1) {
+          setPersonName(pickedName)
+        } else {
+          setMemberNames((prev) =>
+            prev.map((val, i) => (i === index ? pickedName : val)),
+          )
+        }
+      }
+    } catch {
+      // User membatalkan pemilihan kontak
+    }
+  }
+
+  const handleSubmitSingle = async (e) => {
+    e.preventDefault()
+    if (!supabase || !userId || isSaving) return
+
+    const numericAmount = Number(amountInput) || 0
+    if (!personName.trim()) {
+      setErrorMessage('Nama orang / pihak wajib diisi.')
+      return
+    }
+    if (numericAmount <= 0) {
+      setErrorMessage('Nominal harus lebih dari 0.')
+      return
+    }
+
+    setIsSaving(true)
+    setErrorMessage('')
+    try {
+      const { data: createdDebt, error: debtErr } = await supabase
+        .from('debts')
+        .insert({
+          user_id: userId,
+          type: debtType,
+          person_name: personName.trim(),
+          amount: numericAmount,
+          paid_amount: 0,
+          source_wallet_id: null,
+          description: description.trim() || breakdownText || null,
+          due_date: dueDate || null,
+          status: 'unpaid',
+          ...getWorkspaceFields(activeWorkspace),
+        })
+        .select('id')
+        .single()
+      if (debtErr) throw debtErr
+
+      const txIds = selectedTransactions.map((t) => t.id)
+      if (txIds.length > 0 && createdDebt?.id) {
+        await supabase
+          .from('transactions')
+          .update({ converted_to_debt_id: createdDebt.id })
+          .in('id', txIds)
+      }
+
+      onConverted?.(
+        `${debtType === 'piutang' ? 'Piutang' : 'Utang'} ${personName.trim()} (${formatRupiah(numericAmount)}) berhasil dicatat tanpa memotong saldo lagi!`,
+      )
+      onClose()
+    } catch (err) {
+      setErrorMessage(
+        err?.message || 'Gagal mengonversi transaksi menjadi catatan utang/piutang.',
+      )
+    } finally {
+      setIsSaving(false)
+    }
+  }
+
+  const handleSubmitSplit = async (e) => {
+    e.preventDefault()
+    if (!supabase || !userId || isSaving) return
+
+    const validMembers = memberNames.map((n) => n.trim()).filter(Boolean)
+    if (validMembers.length === 0) {
+      setErrorMessage('Isi minimal 1 nama anggota yang akan ditagih.')
+      return
+    }
+    if (sharePerPerson <= 0) {
+      setErrorMessage('Nominal per orang harus lebih dari 0.')
+      return
+    }
+
+    setIsSaving(true)
+    setErrorMessage('')
+    try {
+      const titlePrefix = eventName.trim()
+        ? `Patungan ${eventName.trim()}`
+        : 'Patungan Acara'
+      const fullDesc = `${titlePrefix} (${totalPeople} orang) — ${breakdownText}`
+
+      const payloads = validMembers.map((name) => ({
+        user_id: userId,
+        type: 'piutang',
+        person_name: name,
+        amount: sharePerPerson,
+        paid_amount: 0,
+        source_wallet_id: null,
+        description: fullDesc,
+        due_date: dueDate || null,
+        status: 'unpaid',
+        ...getWorkspaceFields(activeWorkspace),
+      }))
+
+      const { data: createdDebts, error: debtErr } = await supabase
+        .from('debts')
+        .insert(payloads)
+        .select('id')
+      if (debtErr) throw debtErr
+
+      const firstDebtId = createdDebts?.[0]?.id || null
+      const txIds = selectedTransactions.map((t) => t.id)
+      if (txIds.length > 0 && firstDebtId) {
+        await supabase
+          .from('transactions')
+          .update({ converted_to_debt_id: firstDebtId })
+          .in('id', txIds)
+      }
+
+      onConverted?.(
+        `Berhasil membuat ${validMembers.length} catatan Piutang @ ${formatRupiah(sharePerPerson)} untuk ${titlePrefix}!`,
+      )
+      onClose()
+    } catch (err) {
+      setErrorMessage(
+        err?.message || 'Gagal membuat catatan patungan bagi rata.',
+      )
+    } finally {
+      setIsSaving(false)
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 backdrop-blur-xs sm:items-center sm:p-4"
+      role="dialog"
+      aria-modal="true"
+    >
+      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-3xl border border-slate-200 bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
+          <div>
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">
+              Jadikan Piutang / Patungan
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {selectedTransactions.length} transaksi dipilih • Total{' '}
+              <span className="font-semibold text-slate-800 dark:text-slate-200">
+                {formatRupiah(totalSelectedAmount)}
+              </span>
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Anti Double-Counting Banner */}
+        <div className="mt-3 flex items-start gap-2 rounded-xl border border-sky-200/80 bg-sky-50/70 px-3 py-2.5 text-xs text-sky-800 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-200">
+          <Info className="mt-0.5 h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400" />
+          <span>
+            Saldo dompet tidak dipotong lagi karena sudah tercatat pada
+            masing-masing transaksi.
+          </span>
+        </div>
+
+        {/* Tab Switcher */}
+        <div className="mt-3 grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1 dark:bg-slate-800">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('single')
+              setErrorMessage('')
+            }}
+            className={`rounded-lg py-2 text-xs font-semibold transition ${
+              activeTab === 'single'
+                ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
+                : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            1 Catatan Piutang / Utang
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('split')
+              setErrorMessage('')
+            }}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition ${
+              activeTab === 'split'
+                ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
+                : 'text-slate-600 dark:text-slate-400'
+            }`}
+          >
+            <Users className="h-3.5 w-3.5" />
+            <span>Bagi Rata (Patungan)</span>
+          </button>
+        </div>
+
+        {errorMessage && (
+          <div className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">
+            {errorMessage}
+          </div>
+        )}
+
+        {activeTab === 'single' ? (
+          <form onSubmit={handleSubmitSingle} className="mt-4 space-y-3.5">
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setDebtType('piutang')}
+                className={`rounded-xl border py-2 text-xs font-semibold transition ${
+                  debtType === 'piutang'
+                    ? 'border-emerald-500 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                    : 'border-slate-200 text-slate-600 dark:border-slate-700 dark:text-slate-300'
+                }`}
+              >
+                Piutang (Orang Berutang)
+              </button>
+              <button
+                type="button"
+                onClick={() => setDebtType('hutang')}
+                className={`rounded-xl border py-2 text-xs font-semibold transition ${
+                  debtType === 'hutang'
+                    ? 'border-rose-500 bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300'
+                    : 'border-slate-200 text-slate-600 dark:border-slate-700 dark:text-slate-300'
+                }`}
+              >
+                Utang (Saya Berutang)
+              </button>
+            </div>
+
+            <div>
+              <div className="mb-1 flex items-center justify-between">
+                <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Nama Orang / Pihak
+                </label>
+                {isContactPickerSupported && (
+                  <button
+                    type="button"
+                    onClick={() => handlePickContact(-1)}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
+                  >
+                    <Contact className="h-3 w-3" />
+                    <span>Pilih Kontak</span>
+                  </button>
+                )}
+              </div>
+              <input
+                type="text"
+                required
+                value={personName}
+                onChange={(e) => setPersonName(e.target.value)}
+                placeholder="Contoh: Budi / Panitia Acara"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Nominal (Rp)
+              </label>
+              <input
+                type="text"
+                inputMode="numeric"
+                required
+                value={formatNumberInput(amountInput)}
+                onChange={(e) =>
+                  setAmountInput(e.target.value.replace(/\D/g, ''))
+                }
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              />
+              {Number(amountInput) > 0 && (
+                <p className="mt-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                  Terbaca: {terbilangRupiah(Number(amountInput))}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Jatuh Tempo (Opsional)
+              </label>
+              <input
+                type="date"
+                value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Keterangan / Rincian
+              </label>
+              <textarea
+                rows={3}
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={isSaving}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 py-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60 dark:bg-emerald-600 dark:hover:bg-emerald-500"
+            >
+              {isSaving ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <span>Simpan Catatan</span>
+              )}
+            </button>
+          </form>
+        ) : (
+          <form onSubmit={handleSubmitSplit} className="mt-4 space-y-3.5">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Nama Acara / Patungan
+              </label>
+              <input
+                type="text"
+                value={eventName}
+                onChange={(e) => setEventName(e.target.value)}
+                placeholder="Contoh: Bakar-Bakar Tahun Baru"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Jumlah Orang
+                </label>
+                <input
+                  type="number"
+                  min={includeSelf ? 2 : 1}
+                  max={30}
+                  value={totalPeople}
+                  onChange={(e) => {
+                    const val = Math.max(
+                      includeSelf ? 2 : 1,
+                      Math.min(30, Number(e.target.value) || 1),
+                    )
+                    setTotalPeople(val)
+                  }}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Jatuh Tempo (Opsional)
+                </label>
+                <input
+                  type="date"
+                  value={dueDate}
+                  onChange={(e) => setDueDate(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+              </div>
+            </div>
+
+            <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300">
+              <input
+                type="checkbox"
+                checked={includeSelf}
+                onChange={(e) => {
+                  const checked = e.target.checked
+                  setIncludeSelf(checked)
+                  if (checked && totalPeople < 2) setTotalPeople(2)
+                }}
+                className="h-4 w-4 rounded border-slate-300 accent-emerald-600"
+              />
+              <span>Termasuk saya sendiri (porsi saya tidak ditagihkan)</span>
+            </label>
+
+            {/* Hasil Hitung Otomatis */}
+            <div className="rounded-xl border border-emerald-200/80 bg-emerald-50/70 px-3.5 py-2.5 text-xs dark:border-emerald-500/30 dark:bg-emerald-500/10">
+              <p className="text-emerald-800 dark:text-emerald-200">
+                Total{' '}
+                <span className="font-bold">
+                  {formatRupiah(totalSelectedAmount)}
+                </span>{' '}
+                ÷ <span className="font-bold">{totalPeople} orang</span> ={' '}
+                <span className="text-sm font-extrabold text-emerald-700 dark:text-emerald-300">
+                  {formatRupiah(sharePerPerson)} / orang
+                </span>
+              </p>
+            </div>
+
+            {/* Daftar Anggota yang Ditagih */}
+            <div className="space-y-2">
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Daftar Anggota yang Ditagih ({billedCount} orang)
+              </label>
+              {savedContacts.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {savedContacts.map((name) => (
+                    <button
+                      key={name}
+                      type="button"
+                      onClick={() => {
+                        const emptyIdx = memberNames.findIndex((m) => !m.trim())
+                        if (emptyIdx !== -1) {
+                          setMemberNames((prev) =>
+                            prev.map((v, i) => (i === emptyIdx ? name : v)),
+                          )
+                        }
+                      }}
+                      className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-slate-600 hover:bg-emerald-50 hover:text-emerald-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-emerald-500/20 dark:hover:text-emerald-300"
+                    >
+                      + {name}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="space-y-2">
+                {memberNames.map((name, idx) => (
+                  <div key={idx} className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      required
+                      value={name}
+                      onChange={(e) =>
+                        setMemberNames((prev) =>
+                          prev.map((v, i) =>
+                            i === idx ? e.target.value : v,
+                          ),
+                        )
+                      }
+                      placeholder={`Nama Anggota ${idx + 1}`}
+                      className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                    />
+                    {isContactPickerSupported && (
+                      <button
+                        type="button"
+                        onClick={() => handlePickContact(idx)}
+                        title="Pilih dari Kontak HP"
+                        className="rounded-xl border border-slate-200 bg-white p-2 text-indigo-600 hover:bg-indigo-50 dark:border-slate-700 dark:bg-slate-800 dark:text-indigo-400"
+                      >
+                        <Contact className="h-4 w-4" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={isSaving}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 py-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60 dark:bg-emerald-600 dark:hover:bg-emerald-500"
+            >
+              {isSaving ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <span>
+                  Buat {billedCount} Catatan Piutang @{' '}
+                  {formatRupiah(sharePerPerson)}
+                </span>
+              )}
+            </button>
+          </form>
+        )}
+      </div>
+    </div>
+  )
+}

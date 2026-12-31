@@ -7,6 +7,7 @@ import {
   ArrowLeftRight,
   ArrowUpRight,
   Check,
+  CheckSquare,
   Download,
   Edit3,
   Eye,
@@ -17,6 +18,7 @@ import {
   Receipt,
   Search,
   Sparkles,
+  Tag,
   Tags,
   Trash2,
   Wallet,
@@ -41,6 +43,7 @@ import { ensureDefaultCategories } from '../lib/defaultCategories'
 import { generateMonthlyPdfReport } from '../lib/pdfReport'
 import { supabase } from '../lib/supabase'
 import ConfirmDeleteModal from './ConfirmDeleteModal'
+import ConvertToDebtModal from './ConvertToDebtModal'
 import TransactionModal from './TransactionModal'
 import WalletIcon, {
   WALLET_ICON_CATEGORIES,
@@ -77,6 +80,7 @@ export default function FinanceTab({
   onToggleHideBalances,
   onBudgetAlert,
   onTransactionCreated,
+  onMultiSelectChange,
 }) {
   const { activeWorkspace } = useWorkspace()
   const [wallets, setWallets] = useState([])
@@ -110,6 +114,20 @@ export default function FinanceTab({
   const [searchQuery, setSearchQuery] = useState('')
   const [filterWalletId, setFilterWalletId] = useState('all')
   const [filterMonth, setFilterMonth] = useState(getDefaultMonthValue)
+  const [filterEventTag, setFilterEventTag] = useState('all')
+
+  // Multi-Select & Konversi Piutang / Patungan
+  const [isSelectMode, setIsSelectMode] = useState(false)
+  const [selectedTxIds, setSelectedTxIds] = useState(() => new Set())
+  const [isBulkTagModalOpen, setIsBulkTagModalOpen] = useState(false)
+  const [bulkTagValue, setBulkTagValue] = useState('')
+  const [isSavingBulkTag, setIsSavingBulkTag] = useState(false)
+  const [isConvertModalOpen, setIsConvertModalOpen] = useState(false)
+
+  useEffect(() => {
+    onMultiSelectChange?.(isSelectMode)
+    return () => onMultiSelectChange?.(false)
+  }, [isSelectMode, onMultiSelectChange])
 
   // Modal tambah transaksi
   const [isTxModalOpen, setIsTxModalOpen] = useState(false)
@@ -316,12 +334,28 @@ export default function FinanceTab({
   }, [wallets, transactions, monthRange])
 
   // Filter daftar transaksi berdasarkan bulan, dompet, dan pencarian
+  const uniqueEventTags = useMemo(() => {
+    const tagSet = new Set()
+    for (const tx of transactions) {
+      if (tx.event_tag && tx.event_tag.trim()) {
+        tagSet.add(tx.event_tag.trim())
+      }
+    }
+    return Array.from(tagSet).sort()
+  }, [transactions])
+
   const filteredTransactions = useMemo(() => {
     const query = searchQuery.trim().toLowerCase()
     return transactions.filter((tx) => {
       const dateStr = tx.transaction_date || ''
       if (filterMonth && !dateStr.startsWith(filterMonth)) {
         return false
+      }
+
+      if (filterEventTag !== 'all') {
+        if ((tx.event_tag || '').trim() !== filterEventTag) {
+          return false
+        }
       }
 
       const isTransfer = tx.type === 'transfer'
@@ -349,12 +383,14 @@ export default function FinanceTab({
         const noteStr = (
           isTransfer ? transferMeta?.note || '' : tx.description || ''
         ).toLowerCase()
+        const tagStr = (tx.event_tag || '').toLowerCase()
 
         const matches =
           categoryName.includes(query) ||
           walletNameStr.includes(query) ||
           destWalletName.includes(query) ||
           noteStr.includes(query) ||
+          tagStr.includes(query) ||
           (isTransfer && 'transfer'.includes(query))
         if (!matches) return false
       }
@@ -364,11 +400,95 @@ export default function FinanceTab({
   }, [
     transactions,
     filterMonth,
+    filterEventTag,
     filterWalletId,
     searchQuery,
     categoryMap,
     walletMap,
   ])
+
+  const selectableFilteredExpenses = useMemo(
+    () => filteredTransactions.filter((tx) => tx.type === 'expense'),
+    [filteredTransactions],
+  )
+
+  const selectedTransactions = useMemo(
+    () => transactions.filter((tx) => selectedTxIds.has(tx.id)),
+    [transactions, selectedTxIds],
+  )
+
+  const selectedTotalAmount = useMemo(
+    () =>
+      selectedTransactions.reduce(
+        (sum, tx) => sum + (Number(tx.amount) || 0),
+        0,
+      ),
+    [selectedTransactions],
+  )
+
+  const toggleSelectMode = () => {
+    setIsSelectMode((prev) => {
+      if (prev) setSelectedTxIds(new Set())
+      return !prev
+    })
+  }
+
+  const toggleSelectTx = (txId) => {
+    setSelectedTxIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(txId)) {
+        next.delete(txId)
+      } else {
+        next.add(txId)
+      }
+      return next
+    })
+  }
+
+  const selectAllFilteredExpenses = () => {
+    setSelectedTxIds(new Set(selectableFilteredExpenses.map((tx) => tx.id)))
+  }
+
+  const handleConvertFromTagBanner = () => {
+    const expenseIds = selectableFilteredExpenses.map((tx) => tx.id)
+    if (expenseIds.length === 0) {
+      setErrorMessage('Tidak ada transaksi pengeluaran pada tag ini.')
+      return
+    }
+    setSelectedTxIds(new Set(expenseIds))
+    setIsSelectMode(true)
+    setIsConvertModalOpen(true)
+  }
+
+  const handleSaveBulkTag = async (e) => {
+    e.preventDefault()
+    if (!supabase || selectedTxIds.size === 0 || isSavingBulkTag) return
+    setIsSavingBulkTag(true)
+    setErrorMessage('')
+    try {
+      const tagToSave = bulkTagValue.trim() || null
+      const { error } = await supabase
+        .from('transactions')
+        .update({ event_tag: tagToSave })
+        .in('id', Array.from(selectedTxIds))
+      if (error) throw error
+      setIsBulkTagModalOpen(false)
+      setBulkTagValue('')
+      setIsSelectMode(false)
+      setSelectedTxIds(new Set())
+      setToastMessage(
+        tagToSave
+          ? `Tag #${tagToSave} berhasil diterapkan ke ${selectedTxIds.size} transaksi.`
+          : `Tag dihapus dari ${selectedTxIds.size} transaksi.`,
+      )
+      setTimeout(() => setToastMessage(''), 3500)
+      await fetchFinanceData()
+    } catch (err) {
+      setErrorMessage(err?.message || 'Gagal menyimpan tag massal.')
+    } finally {
+      setIsSavingBulkTag(false)
+    }
+  }
 
   const handleSeedDefaults = async () => {
     if (!supabase || !userId || isSeeding) return
@@ -1074,6 +1194,34 @@ export default function FinanceTab({
               <Download className="h-3.5 w-3.5" />
               <span>Export CSV</span>
             </button>
+            {!isSelectMode ? (
+              <button
+                type="button"
+                onClick={toggleSelectMode}
+                disabled={selectableFilteredExpenses.length === 0}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+              >
+                <CheckSquare className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                <span>Pilih</span>
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={selectAllFilteredExpenses}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 dark:border-indigo-500/30 dark:bg-indigo-500/15 dark:text-indigo-300"
+                >
+                  <span>Pilih Semua</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleSelectMode}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-600 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                >
+                  <span>Batal</span>
+                </button>
+              </>
+            )}
             <button
               id="export-pdf-button"
               type="button"
@@ -1097,14 +1245,14 @@ export default function FinanceTab({
         </div>
 
         {/* Bar Pencarian & Filter */}
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
           <div className="relative">
             <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Cari catatan / kategori..."
+              placeholder="Cari catatan / kategori / tag..."
               className="w-full rounded-xl border border-slate-200 bg-white py-2 pr-3 pl-9 text-xs text-slate-900 focus:border-slate-900 focus:outline-none"
             />
           </div>
@@ -1123,6 +1271,20 @@ export default function FinanceTab({
             ))}
           </select>
 
+          <select
+            aria-label="Filter Tag Acara"
+            value={filterEventTag}
+            onChange={(e) => setFilterEventTag(e.target.value)}
+            className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:border-slate-900 focus:outline-none"
+          >
+            <option value="all">Semua Tag / Acara</option>
+            {uniqueEventTags.map((tag) => (
+              <option key={tag} value={tag}>
+                #{tag}
+              </option>
+            ))}
+          </select>
+
           <input
             type="month"
             aria-label="Filter Bulan"
@@ -1131,6 +1293,36 @@ export default function FinanceTab({
             className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:border-slate-900 focus:outline-none"
           />
         </div>
+
+        {/* Banner Ringkasan Tag Acara */}
+        {filterEventTag !== 'all' && (
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-indigo-200/80 bg-indigo-50/70 px-4 py-3 dark:border-indigo-500/30 dark:bg-indigo-500/10">
+            <div className="min-w-0 text-xs">
+              <p className="font-bold text-indigo-900 dark:text-indigo-200">
+                Tag #{filterEventTag} • {filteredTransactions.length} transaksi
+              </p>
+              <p className="mt-0.5 text-indigo-700 dark:text-indigo-300">
+                Total Pengeluaran:{' '}
+                <span className="font-bold">
+                  {formatRupiah(
+                    selectableFilteredExpenses.reduce(
+                      (s, t) => s + (Number(t.amount) || 0),
+                      0,
+                    ),
+                  )}
+                </span>
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleConvertFromTagBanner}
+              disabled={selectableFilteredExpenses.length === 0}
+              className="rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-indigo-700 disabled:opacity-50"
+            >
+              Jadikan Piutang / Patungan
+            </button>
+          </div>
+        )}
 
         {filteredTransactions.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-200 bg-white px-4 py-8 text-center text-xs text-slate-400">
@@ -1141,6 +1333,8 @@ export default function FinanceTab({
             {filteredTransactions.map((tx) => {
               const isIncome = tx.type === 'income'
               const isTransfer = tx.type === 'transfer'
+              const isExpense = tx.type === 'expense'
+              const isSelected = selectedTxIds.has(tx.id)
               const transferMeta = isTransfer
                 ? parseTransferDescription(tx.description)
                 : null
@@ -1176,9 +1370,30 @@ export default function FinanceTab({
               return (
                 <div
                   key={tx.id}
-                  className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-2xs dark:border-slate-800/80 dark:bg-slate-900/90"
+                  onClick={() => {
+                    if (isSelectMode && isExpense) {
+                      toggleSelectTx(tx.id)
+                    }
+                  }}
+                  className={`flex items-center justify-between gap-3 rounded-2xl border p-3.5 shadow-2xs transition ${
+                    isSelectMode && isExpense ? 'cursor-pointer' : ''
+                  } ${
+                    isSelected
+                      ? 'border-indigo-500 bg-indigo-50/50 dark:border-indigo-400 dark:bg-indigo-500/10'
+                      : 'border-slate-200/80 bg-white dark:border-slate-800/80 dark:bg-slate-900/90'
+                  }`}
                 >
                   <div className="flex min-w-0 items-start gap-3">
+                    {isSelectMode && isExpense && (
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => toggleSelectTx(tx.id)}
+                        onClick={(e) => e.stopPropagation()}
+                        aria-label={`Pilih transaksi ${primaryTitle}`}
+                        className="mt-2.5 h-4 w-4 shrink-0 rounded border-slate-300 accent-indigo-600"
+                      />
+                    )}
                     <div
                       className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
                         isIncome
@@ -1200,17 +1415,31 @@ export default function FinanceTab({
                       <p className="truncate text-sm font-semibold text-slate-900 dark:text-white">
                         {primaryTitle}
                       </p>
-                      {secondaryBadge && (
-                        <div className="mt-0.5">
-                          <span
-                            className={`inline-block max-w-full truncate rounded-md px-1.5 py-0.5 text-[11px] font-medium ${
-                              isTransfer
-                                ? 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300'
-                                : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                            }`}
-                          >
-                            {secondaryBadge}
-                          </span>
+                      {(secondaryBadge ||
+                        tx.event_tag ||
+                        tx.converted_to_debt_id) && (
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                          {secondaryBadge && (
+                            <span
+                              className={`inline-block max-w-full truncate rounded-md px-1.5 py-0.5 text-[11px] font-medium ${
+                                isTransfer
+                                  ? 'bg-sky-50 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300'
+                                  : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                              }`}
+                            >
+                              {secondaryBadge}
+                            </span>
+                          )}
+                          {tx.event_tag && (
+                            <span className="inline-block rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
+                              #{tx.event_tag}
+                            </span>
+                          )}
+                          {tx.converted_to_debt_id && (
+                            <span className="inline-block rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
+                              Sudah Ditagihkan
+                            </span>
+                          )}
                         </div>
                       )}
                       <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400 dark:text-slate-400">
@@ -1817,6 +2046,112 @@ export default function FinanceTab({
           </div>
         </div>
       )}
+
+      {/* Sticky Bottom Action Bar (Mode Pilih Transaksi) */}
+      {isSelectMode && selectedTxIds.size > 0 && (
+        <div className="fixed right-3 bottom-20 left-3 z-40 mx-auto flex max-w-2xl flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-indigo-500/30 bg-slate-900/95 px-4 py-3 text-white shadow-2xl backdrop-blur-md md:right-8 md:bottom-6 md:left-68 dark:border-indigo-400/30 dark:bg-slate-800/95">
+          <div className="min-w-0 text-xs">
+            <p className="font-bold text-white">
+              {selectedTxIds.size} dipilih • {formatRupiah(selectedTotalAmount)}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setBulkTagValue(
+                  filterEventTag !== 'all' ? filterEventTag : '',
+                )
+                setIsBulkTagModalOpen(true)
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-600 bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-100 transition hover:bg-slate-700"
+            >
+              <Tag className="h-3.5 w-3.5 text-indigo-400" />
+              <span>Beri Tag</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsConvertModalOpen(true)}
+              className="rounded-xl bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 shadow-xs transition hover:bg-emerald-400"
+            >
+              Jadikan Piutang / Patungan
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Beri Tag Massal */}
+      {isBulkTagModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 backdrop-blur-xs sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md rounded-t-3xl border border-slate-200 bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                Beri Tag Acara ({selectedTxIds.size} transaksi)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setIsBulkTagModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveBulkTag} className="mt-4 space-y-3.5">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Nama Tag / Acara (kosongkan untuk menghapus tag)
+                </label>
+                <input
+                  type="text"
+                  list="bulk-event-tag-list"
+                  value={bulkTagValue}
+                  onChange={(e) => setBulkTagValue(e.target.value)}
+                  placeholder="Contoh: Bakar-Bakar 2027"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+                <datalist id="bulk-event-tag-list">
+                  {uniqueEventTags.map((tag) => (
+                    <option key={tag} value={tag} />
+                  ))}
+                </datalist>
+              </div>
+              <button
+                type="submit"
+                disabled={isSavingBulkTag}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 py-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60 dark:bg-emerald-600 dark:hover:bg-emerald-500"
+              >
+                {isSavingBulkTag ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <span>Terapkan Tag</span>
+                )}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Konversi ke Piutang / Patungan */}
+      <ConvertToDebtModal
+        isOpen={isConvertModalOpen}
+        onClose={() => setIsConvertModalOpen(false)}
+        selectedTransactions={selectedTransactions}
+        categoryMap={categoryMap}
+        defaultEventTag={filterEventTag !== 'all' ? filterEventTag : ''}
+        userId={userId}
+        activeWorkspace={activeWorkspace}
+        onConverted={async (msg) => {
+          setIsSelectMode(false)
+          setSelectedTxIds(new Set())
+          setToastMessage(msg)
+          setTimeout(() => setToastMessage(''), 4000)
+          await fetchFinanceData()
+        }}
+      />
     </div>
   )
 }

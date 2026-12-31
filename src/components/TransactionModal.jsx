@@ -63,6 +63,8 @@ export default function TransactionModal({
   const [subCatError, setSubCatError] = useState('')
   const [txDate, setTxDate] = useState(getTodayDateString())
   const [txDescription, setTxDescription] = useState('')
+  const [txEventTag, setTxEventTag] = useState('')
+  const [existingEventTags, setExistingEventTags] = useState([])
   const [receiptFile, setReceiptFile] = useState(null)
   const [receiptPreview, setReceiptPreview] = useState('')
   const [isScanning, setIsScanning] = useState(false)
@@ -101,6 +103,7 @@ export default function TransactionModal({
     setTxAmount('')
     setTxDate(getTodayDateString())
     setTxDescription('')
+    setTxEventTag('')
     setReceiptFile(null)
     setReceiptPreview('')
     setShowLargeTxConfirm(false)
@@ -127,15 +130,19 @@ export default function TransactionModal({
       const { data: txData } = await applyWorkspaceScope(
         supabase
           .from('transactions')
-          .select('wallet_id, type, amount, description'),
+          .select('wallet_id, type, amount, description, event_tag'),
         userId,
         activeWorkspace,
       )
       const map = new Map()
+      const tagSet = new Set()
       for (const w of wList) {
         map.set(w.id, Number(w.initial_balance) || 0)
       }
       for (const tx of txData || []) {
+        if (tx.event_tag && tx.event_tag.trim()) {
+          tagSet.add(tx.event_tag.trim())
+        }
         const amt = Number(tx.amount) || 0
         if (tx.type === 'income') {
           map.set(tx.wallet_id, (map.get(tx.wallet_id) || 0) + amt)
@@ -151,6 +158,7 @@ export default function TransactionModal({
         }
       }
       setWalletBalances(map)
+      setExistingEventTags(Array.from(tagSet).sort())
     }
 
     if (externalWallets && externalCategories && externalWallets.length > 0) {
@@ -780,6 +788,7 @@ export default function TransactionModal({
               amount: numericAmount,
               transaction_date: txDate || getTodayDateString(),
               description: txDescription.trim() || null,
+              event_tag: txEventTag.trim() || null,
               receipt_url: receiptUrl,
               ...getWorkspaceFields(activeWorkspace, true),
             }
@@ -1359,6 +1368,45 @@ export default function TransactionModal({
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
               />
             </div>
+
+            {txType !== 'transfer' && (
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Tag / Label Acara (Opsional)
+                </label>
+                <input
+                  type="text"
+                  list="tx-event-tag-suggestions"
+                  value={txEventTag}
+                  onChange={(e) => setTxEventTag(e.target.value)}
+                  placeholder="Contoh: Bakar-Bakar 2027, Liburan"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+                <datalist id="tx-event-tag-suggestions">
+                  {existingEventTags.map((tag) => (
+                    <option key={tag} value={tag} />
+                  ))}
+                </datalist>
+                {existingEventTags.length > 0 && (
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {existingEventTags.slice(0, 6).map((tag) => (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() => setTxEventTag(tag)}
+                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition ${
+                          txEventTag.trim().toLowerCase() === tag.toLowerCase()
+                            ? 'bg-indigo-600 text-white'
+                            : 'bg-slate-100 text-slate-600 hover:bg-indigo-50 hover:text-indigo-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-indigo-500/20 dark:hover:text-indigo-300'
+                        }`}
+                      >
+                        #{tag}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Opsi Patungan / Split Bill khusus Pengeluaran */}
             {txType === 'expense' && (

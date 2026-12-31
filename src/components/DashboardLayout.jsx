@@ -77,6 +77,7 @@ export default function DashboardLayout({
   const [budgetAlertMessage, setBudgetAlertMessage] = useState('')
   const [undoToast, setUndoToast] = useState(null) // { id, amount, type }
   const [isUndoingTx, setIsUndoingTx] = useState(false)
+  const [hideFab, setHideFab] = useState(false)
 
   useEffect(() => {
     if (!undoToast) return undefined
@@ -832,6 +833,7 @@ export default function DashboardLayout({
               onToggleHideBalances={toggleHideBalances}
               onBudgetAlert={handleBudgetAlert}
               onTransactionCreated={handleTransactionCreated}
+              onMultiSelectChange={setHideFab}
             />
           )}
           {activeTab === 'rencana' && (
@@ -866,16 +868,18 @@ export default function DashboardLayout({
         )}
 
         {/* Floating Action Button (+) Quick Add Transaksi */}
-        <button
-          id="fab-quick-add"
-          type="button"
-          onClick={() => setIsQuickAddOpen(true)}
-          aria-label="Catat Transaksi Cepat"
-          title="Catat Transaksi Cepat"
-          className="fixed right-4 bottom-20 z-30 flex h-13 w-13 items-center justify-center rounded-full bg-slate-900 text-white shadow-lg transition hover:bg-slate-800 active:scale-95 md:right-8 md:bottom-8 dark:bg-emerald-600 dark:hover:bg-emerald-500"
-        >
-          <Plus className="h-6 w-6" strokeWidth={2.5} />
-        </button>
+        {!(activeTab === 'keuangan' && hideFab) && (
+          <button
+            id="fab-quick-add"
+            type="button"
+            onClick={() => setIsQuickAddOpen(true)}
+            aria-label="Catat Transaksi Cepat"
+            title="Catat Transaksi Cepat"
+            className="fixed right-4 bottom-20 z-30 flex h-13 w-13 items-center justify-center rounded-full bg-slate-900 text-white shadow-lg transition hover:bg-slate-800 active:scale-95 md:right-8 md:bottom-8 dark:bg-emerald-600 dark:hover:bg-emerald-500"
+          >
+            <Plus className="h-6 w-6" strokeWidth={2.5} />
+          </button>
+        )}
 
         {/* Global Quick Add Transaction Modal */}
         <TransactionModal
