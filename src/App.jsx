@@ -3,12 +3,31 @@ import { Loader2 } from 'lucide-react'
 import ApprovalGateScreen from './components/ApprovalGateScreen'
 import DashboardLayout from './components/DashboardLayout'
 import LoginPage from './components/LoginPage'
+import PublicSharedEventPage from './components/PublicSharedEventPage'
 import { WorkspaceProvider } from './context/WorkspaceContext'
 import { isSupabaseConfigured, supabase } from './lib/supabase'
 
+function getPublicShareToken() {
+  if (typeof window === 'undefined') return ''
+  const pathname = window.location.pathname || ''
+  const match = pathname.match(/^\/patungan\/([^/?#]+)/i)
+  if (match && match[1]) {
+    try {
+      return decodeURIComponent(match[1]).trim()
+    } catch {
+      return match[1].trim()
+    }
+  }
+  const params = new URLSearchParams(window.location.search)
+  return (params.get('share') || '').trim()
+}
+
 export default function App() {
+  const publicShareToken = getPublicShareToken()
   const [session, setSession] = useState(null)
-  const [isInitializing, setIsInitializing] = useState(isSupabaseConfigured)
+  const [isInitializing, setIsInitializing] = useState(
+    isSupabaseConfigured && !publicShareToken,
+  )
   const [profile, setProfile] = useState(null)
   const [isCheckingProfile, setIsCheckingProfile] = useState(false)
 
@@ -63,7 +82,7 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    if (!isSupabaseConfigured || !supabase) {
+    if (publicShareToken || !isSupabaseConfigured || !supabase) {
       return undefined
     }
 
@@ -104,7 +123,11 @@ export default function App() {
       isMounted = false
       subscription.unsubscribe()
     }
-  }, [fetchUserProfile])
+  }, [fetchUserProfile, publicShareToken])
+
+  if (publicShareToken) {
+    return <PublicSharedEventPage token={publicShareToken} />
+  }
 
   const handleLogout = async () => {
     if (!supabase) return

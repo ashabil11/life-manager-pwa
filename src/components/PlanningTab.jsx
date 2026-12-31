@@ -11,6 +11,7 @@ import {
   PiggyBank,
   Plus,
   ReceiptText,
+  Share2,
   Target,
   Trash2,
   Users,
@@ -33,6 +34,7 @@ import {
 import { supabase } from '../lib/supabase'
 import CalculatorSection from './CalculatorSection'
 import NetWorthSection from './NetWorthSection'
+import ShareEventModal from './ShareEventModal'
 import SharedSubscriptionsSection from './SharedSubscriptionsSection'
 
 const SUB_TABS = [
@@ -122,6 +124,7 @@ export default function PlanningTab({
 
   // Settle / Bayar Cicilan Debt modal
   const [settlingDebt, setSettlingDebt] = useState(null)
+  const [sharingEventId, setSharingEventId] = useState(null)
   const [settleWalletId, setSettleWalletId] = useState('')
   const [settleAmount, setSettleAmount] = useState('')
   const [settleAdminFee, setSettleAdminFee] = useState('0')
@@ -1720,14 +1723,30 @@ export default function PlanningTab({
                         )}
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteDebt(debt.id)}
-                        aria-label={`Hapus catatan ${debt.person_name}`}
-                        className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15 dark:hover:text-rose-400"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {debt.shared_event_id && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSharingEventId(debt.shared_event_id)
+                            }
+                            aria-label="Bagikan rincian patungan"
+                            title="Bagikan rincian patungan (WA & Link Publik)"
+                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-700 transition hover:bg-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/25"
+                          >
+                            <Share2 className="h-3 w-3" />
+                            <span>Bagikan</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteDebt(debt.id)}
+                          aria-label={`Hapus catatan ${debt.person_name}`}
+                          className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15 dark:hover:text-rose-400"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
 
                     {/* Progress Cicilan jika sudah dibayar sebagian */}
@@ -2977,6 +2996,13 @@ export default function PlanningTab({
           </div>
         </div>
       )}
+
+      {/* Modal Bagikan Rincian Acara (WA + Link Publik) */}
+      <ShareEventModal
+        isOpen={Boolean(sharingEventId)}
+        onClose={() => setSharingEventId(null)}
+        sharedEventId={sharingEventId}
+      />
     </div>
   )
 }

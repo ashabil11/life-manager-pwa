@@ -34,6 +34,20 @@ function buildItemsBreakdown(transactions, categoryMap) {
   return `Rincian (${transactions.length} item): ${parts.join(', ')}${extra}`
 }
 
+function generateShareToken(length = 12) {
+  const chars =
+    'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'
+  const bytes = new Uint8Array(length)
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes)
+  } else {
+    for (let i = 0; i < length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256)
+    }
+  }
+  return Array.from(bytes, (b) => chars[b % chars.length]).join('')
+}
+
 export default function ConvertToDebtModal({
   isOpen,
   onClose,
@@ -57,6 +71,7 @@ export default function ConvertToDebtModal({
 
   // Tab B: Bagi Rata (Patungan Event)
   const [eventName, setEventName] = useState('')
+  const [paymentInfo, setPaymentInfo] = useState('')
   const [totalPeopleInput, setTotalPeopleInput] = useState('2')
   const [includeSelf, setIncludeSelf] = useState(true)
   const [memberNames, setMemberNames] = useState([''])
@@ -246,10 +261,40 @@ export default function ConvertToDebtModal({
     setIsSaving(true)
     setErrorMessage('')
     try {
-      const titlePrefix = eventName.trim()
-        ? `Patungan ${eventName.trim()}`
-        : 'Patungan Acara'
+      const cleanTitle = eventName.trim() || 'Patungan Acara'
+      const titlePrefix = `Patungan ${cleanTitle}`
       const fullDesc = `${titlePrefix} (${parsedPeople} orang) — ${breakdownText}`
+
+      const itemsJson = selectedTransactions.map((tx) => ({
+        name:
+          (tx.description || '').trim() ||
+          categoryMap?.get(tx.category_id)?.name ||
+          'Pengeluaran',
+        amount: Number(tx.amount) || 0,
+      }))
+
+      let createdEventId = null
+      const { data: createdEvent, error: eventErr } = await supabase
+        .from('shared_events')
+        .insert({
+          share_token: generateShareToken(12),
+          user_id: userId,
+          title: cleanTitle,
+          total_amount: totalSelectedAmount,
+          people_count: parsedPeople,
+          include_self: includeSelf,
+          per_person_amount: sharePerPerson,
+          items_json: itemsJson,
+          payment_info: paymentInfo.trim() || null,
+          is_public: true,
+          ...getWorkspaceFields(activeWorkspace),
+        })
+        .select('id')
+        .single()
+
+      if (!eventErr && createdEvent?.id) {
+        createdEventId = createdEvent.id
+      }
 
       const payloads = validMembers.map((name) => ({
         user_id: userId,
@@ -258,6 +303,7 @@ export default function ConvertToDebtModal({
         amount: sharePerPerson,
         paid_amount: 0,
         source_wallet_id: null,
+        shared_event_id: createdEventId,
         description: fullDesc,
         due_date: dueDate || null,
         status: 'unpaid',
@@ -281,6 +327,7 @@ export default function ConvertToDebtModal({
 
       onConverted?.(
         `Berhasil membuat ${validMembers.length} catatan Piutang @ ${formatRupiah(sharePerPerson)} untuk ${titlePrefix}!`,
+        createdEventId,
       )
       onClose()
     } catch (err) {
@@ -490,6 +537,19 @@ export default function ConvertToDebtModal({
                 onChange={(e) => setEventName(e.target.value)}
                 placeholder="Contoh: Bakar-Bakar Tahun Baru"
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Info Rekening / Tujuan Transfer (Opsional)
+              </label>
+              <input
+                type="text"
+                value={paymentInfo}
+                onChange={(e) => setPaymentInfo(e.target.value)}
+                placeholder="Contoh: BCA 1234567890 a.n. Nama / ShopeePay 0812xxx"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
               />
             </div>
 

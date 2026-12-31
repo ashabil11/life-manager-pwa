@@ -44,6 +44,7 @@ import { generateMonthlyPdfReport } from '../lib/pdfReport'
 import { supabase } from '../lib/supabase'
 import ConfirmDeleteModal from './ConfirmDeleteModal'
 import ConvertToDebtModal from './ConvertToDebtModal'
+import ShareEventModal from './ShareEventModal'
 import TransactionModal from './TransactionModal'
 import WalletIcon, {
   WALLET_ICON_CATEGORIES,
@@ -123,6 +124,7 @@ export default function FinanceTab({
   const [bulkTagValue, setBulkTagValue] = useState('')
   const [isSavingBulkTag, setIsSavingBulkTag] = useState(false)
   const [isConvertModalOpen, setIsConvertModalOpen] = useState(false)
+  const [sharingEventId, setSharingEventId] = useState(null)
 
   useEffect(() => {
     onMultiSelectChange?.(isSelectMode)
@@ -2144,13 +2146,23 @@ export default function FinanceTab({
         defaultEventTag={filterEventTag !== 'all' ? filterEventTag : ''}
         userId={userId}
         activeWorkspace={activeWorkspace}
-        onConverted={async (msg) => {
+        onConverted={async (msg, createdSharedEventId) => {
           setIsSelectMode(false)
           setSelectedTxIds(new Set())
           setToastMessage(msg)
           setTimeout(() => setToastMessage(''), 4000)
+          if (createdSharedEventId) {
+            setSharingEventId(createdSharedEventId)
+          }
           await fetchFinanceData()
         }}
+      />
+
+      {/* Modal Bagikan Rincian Acara (WA + Link Publik) */}
+      <ShareEventModal
+        isOpen={Boolean(sharingEventId)}
+        onClose={() => setSharingEventId(null)}
+        sharedEventId={sharingEventId}
       />
     </div>
   )
