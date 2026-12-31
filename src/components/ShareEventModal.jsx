@@ -94,16 +94,21 @@ export default function ShareEventModal({ isOpen, onClose, sharedEventId }) {
     const totalRemaining = allPaid
       ? 0
       : Math.max(0, targetCollect - totalCollected)
+    const surplus = Math.max(0, totalCollected - targetCollect)
+    const showSurplus = Boolean(eventData.show_surplus)
+
+    const summaryStatusLine =
+      totalRemaining > 0
+        ? `Terkumpul: ${formatRupiahPlain(totalCollected)} | Kurang: ${formatRupiahPlain(totalRemaining)}`
+        : showSurplus && surplus > 0
+          ? `Terkumpul: ${formatRupiahPlain(totalCollected)} (Surplus +${formatRupiahPlain(surplus)})`
+          : `Terkumpul: ${formatRupiahPlain(Math.min(totalCollected, targetCollect))} (Lunas 100% ✅)`
 
     const lines = [
       `*REKAP PATUNGAN: ${eventData.title}*`,
       `Total Belanja: ${formatRupiahPlain(eventData.total_amount)}`,
       `Dibagi ${eventData.people_count} orang: *${formatRupiahPlain(eventData.per_person_amount)}/orang*`,
-      `Terkumpul: ${formatRupiahPlain(totalCollected)} | ${
-        totalRemaining > 0
-          ? `Kurang: ${formatRupiahPlain(totalRemaining)}`
-          : 'Lunas 100% ✅'
-      }`,
+      summaryStatusLine,
     ]
 
     const items = Array.isArray(eventData.items_json)
@@ -166,6 +171,24 @@ export default function ShareEventModal({ isOpen, onClose, sharedEventId }) {
       setEventData((prev) => ({ ...prev, is_public: nextPublic }))
     } catch (err) {
       setErrorMessage(err?.message || 'Gagal mengubah status link publik.')
+    } finally {
+      setIsTogglingPublic(false)
+    }
+  }
+
+  const handleToggleShowSurplus = async () => {
+    if (!supabase || !eventData || isTogglingPublic) return
+    setIsTogglingPublic(true)
+    try {
+      const nextShow = !Boolean(eventData.show_surplus)
+      const { error } = await supabase
+        .from('shared_events')
+        .update({ show_surplus: nextShow })
+        .eq('id', eventData.id)
+      if (error) throw error
+      setEventData((prev) => ({ ...prev, show_surplus: nextShow }))
+    } catch (err) {
+      setErrorMessage(err?.message || 'Gagal mengubah pengaturan surplus.')
     } finally {
       setIsTogglingPublic(false)
     }
@@ -408,6 +431,37 @@ export default function ShareEventModal({ isOpen, onClose, sharedEventId }) {
                   </div>
                 </div>
               )}
+            </div>
+
+            {/* Toggle Tampilkan Surplus / Kelebihan Dana */}
+            <div className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-slate-50/70 px-3.5 py-3 dark:border-slate-800 dark:bg-slate-800/60">
+              <div>
+                <p className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                  Tampilkan Surplus / Kelebihan Dana
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Jika mati, kelebihan dana disembunyikan (tampil pas Lunas
+                  100%).
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(eventData.show_surplus)}
+                disabled={isTogglingPublic}
+                onClick={handleToggleShowSurplus}
+                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full transition-colors ${
+                  eventData.show_surplus
+                    ? 'bg-emerald-600'
+                    : 'bg-slate-300 dark:bg-slate-700'
+                }`}
+              >
+                <span
+                  className={`pointer-events-none inline-block h-5 w-5 translate-y-0.5 rounded-full bg-white shadow-xs transition-transform ${
+                    eventData.show_surplus ? 'translate-x-5.5' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
             </div>
 
             {/* Edit Info Rekening Tujuan */}

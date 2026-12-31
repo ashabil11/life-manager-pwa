@@ -182,6 +182,7 @@ export default function PlanningTab({
   const [coverWalletId, setCoverWalletId] = useState('')
   const [coverAmount, setCoverAmount] = useState('')
   const [coverDate, setCoverDate] = useState(getTodayDateString())
+  const [coverShowSurplus, setCoverShowSurplus] = useState(false)
   const [isCoveringEvent, setIsCoveringEvent] = useState(false)
   const [expandedEventGroups, setExpandedEventGroups] = useState(() => new Set())
   const [creatingLinkGroupKey, setCreatingLinkGroupKey] = useState(null)
@@ -1456,6 +1457,7 @@ export default function PlanningTab({
     setCoverWalletId(wallets[0]?.id || '')
     setCoverAmount(String(Math.round(group.totalRemaining || 0)))
     setCoverDate(getTodayDateString())
+    setCoverShowSurplus(false)
   }
 
   const handleConfirmCoverEventRemaining = async (e) => {
@@ -1567,6 +1569,13 @@ export default function PlanningTab({
             description: nextDesc,
           })
           .eq('id', d.id)
+      }
+
+      if (coveringEventGroup.sharedEventId) {
+        await supabase
+          .from('shared_events')
+          .update({ show_surplus: Boolean(coverShowSurplus) })
+          .eq('id', coveringEventGroup.sharedEventId)
       }
 
       onFinanceChanged?.()
@@ -3680,6 +3689,29 @@ export default function PlanningTab({
                   <p className="mt-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
                     Terbaca: {terbilangRupiah(Number(coverAmount))}
                   </p>
+                )}
+                {Number(coverAmount) >
+                  (Number(coveringEventGroup.totalRemaining) || 0) && (
+                  <div className="mt-2.5 space-y-2 rounded-xl border border-emerald-200/80 bg-emerald-50/70 p-2.5 dark:border-emerald-500/30 dark:bg-emerald-500/10">
+                    <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300">
+                      Kelebihan / Surplus: +
+                      {formatRupiah(
+                        Number(coverAmount) -
+                          (Number(coveringEventGroup.totalRemaining) || 0),
+                      )}
+                    </p>
+                    <label className="flex cursor-pointer items-center gap-2 text-[11px] font-medium text-emerald-900 dark:text-emerald-200">
+                      <input
+                        type="checkbox"
+                        checked={coverShowSurplus}
+                        onChange={(e) => setCoverShowSurplus(e.target.checked)}
+                        className="h-3.5 w-3.5 rounded border-slate-300 accent-emerald-600"
+                      />
+                      <span>
+                        Tampilkan surplus di Link Publik &amp; Rekap WA
+                      </span>
+                    </label>
+                  </div>
                 )}
               </div>
 

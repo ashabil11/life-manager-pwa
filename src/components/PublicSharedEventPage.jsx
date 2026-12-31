@@ -96,6 +96,11 @@ export default function PublicSharedEventPage({ token }) {
   const totalRemaining = allPaid
     ? 0
     : Math.max(0, targetCollect - totalCollected)
+  const surplus = Math.max(0, totalCollected - targetCollect)
+  const showSurplus = Boolean(eventData?.show_surplus)
+  const displayedCollected = showSurplus
+    ? totalCollected
+    : Math.min(totalCollected, targetCollect)
   const progressPct = allPaid
     ? 100
     : targetCollect > 0
@@ -236,15 +241,19 @@ export default function PublicSharedEventPage({ token }) {
             <span className="text-slate-600 dark:text-slate-300">
               Terkumpul:{' '}
               <strong className="text-emerald-700 dark:text-emerald-400">
-                {formatRupiah(totalCollected)}
+                {formatRupiah(displayedCollected)}
               </strong>{' '}
               / {formatRupiah(targetCollect)}
             </span>
-            {totalRemaining > 0 && (
+            {totalRemaining > 0 ? (
               <span className="font-bold text-rose-600 dark:text-rose-400">
                 Kurang {formatRupiah(totalRemaining)}
               </span>
-            )}
+            ) : showSurplus && surplus > 0 ? (
+              <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+                Surplus +{formatRupiah(surplus)}
+              </span>
+            ) : null}
           </div>
           <div className="mt-2.5 h-2.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
             <div
