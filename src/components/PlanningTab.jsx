@@ -3,6 +3,8 @@ import {
   AlertCircle,
   Calculator,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Coins,
   Edit3,
   HandCoins,
@@ -46,6 +48,53 @@ const SUB_TABS = [
   { id: 'aset', label: 'Aset & Net Worth', icon: Landmark },
   { id: 'kalkulator', label: 'Kalkulator', icon: Calculator },
 ]
+
+function generateShareToken(length = 12) {
+  const chars =
+    'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'
+  const bytes = new Uint8Array(length)
+  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+    crypto.getRandomValues(bytes)
+  } else {
+    for (let i = 0; i < length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256)
+    }
+  }
+  return Array.from(bytes, (b) => chars[b % chars.length]).join('')
+}
+
+function parseLegacyEventMeta(description = '') {
+  const raw = (description || '').trim()
+  const match = raw.match(
+    /^Patungan\s+(.+?)(?:\s*\((\d+)\s*orang\))?(?:\s*[—-]\s*Rincian\s*\(\d+\s*item\):\s*(.+))?$/i,
+  )
+  if (!match) {
+    return {
+      title: raw.replace(/^Patungan[:\s-]*/i, '').trim() || 'Patungan Acara',
+      peopleCount: null,
+      itemsJson: [],
+    }
+  }
+
+  const title = (match[1] || '').replace(/[:\s-]+$/, '').trim() || 'Patungan Acara'
+  const peopleCount = match[2] ? parseInt(match[2], 10) : null
+  const itemsRaw = match[3] || ''
+  const itemsJson = []
+
+  if (itemsRaw) {
+    const itemRegex = /([^,]+?)\s*\(([0-9.]+)\)/g
+    let m
+    while ((m = itemRegex.exec(itemsRaw)) !== null) {
+      const name = (m[1] || '').trim()
+      const amt = parseInt((m[2] || '').replace(/\./g, ''), 10) || 0
+      if (name && amt > 0) {
+        itemsJson.push({ name, amount: amt })
+      }
+    }
+  }
+
+  return { title, peopleCount, itemsJson }
+}
 
 export default function PlanningTab({
   userId,
@@ -125,6 +174,10 @@ export default function PlanningTab({
   // Settle / Bayar Cicilan Debt modal
   const [settlingDebt, setSettlingDebt] = useState(null)
   const [sharingEventId, setSharingEventId] = useState(null)
+  const [expandedEventGroups, setExpandedEventGroups] = useState(() => new Set())
+  const [creatingLinkGroupKey, setCreatingLinkGroupKey] = useState(null)
+  const [eventGroupPendingDelete, setEventGroupPendingDelete] = useState(null)
+  const [isDeletingEventGroup, setIsDeletingEventGroup] = useState(false)
   const [settleWalletId, setSettleWalletId] = useState('')
   const [settleAmount, setSettleAmount] = useState('')
   const [settleAdminFee, setSettleAdminFee] = useState('0')
@@ -1177,6 +1230,177 @@ export default function PlanningTab({
     [debts, debtFilter],
   )
 
+  const { patunganEventGroups, regularFilteredDebts } = useMemo(() => {
+    const groupMap = new Map()
+    const groupedDebtIds = new Set()
+
+    for (const d of debts) {
+      if (d.type !== 'piutang') continue
+      const desc = (d.description || '').trim()
+      const hasEventId = Boolean(d.shared_event_id)
+      const isLegacyPatungan = !hasEventId && /^Patungan\s+/i.test(desc)
+      if (!hasEventId && !isLegacyPatungan) continue
+
+      const key = hasEventId ? `event:${d.shared_event_id}` : `legacy:${desc}`
+      if (!groupMap.has(key)) {
+        const meta = parseLegacyEventMeta(desc)
+        groupMap.set(key, {
+          key,
+          sharedEventId: d.shared_event_id || null,
+          title: meta.title,
+          parsedPeopleCount: meta.peopleCount,
+          itemsJson: meta.itemsJson,
+          allDebts: [],
+        })
+      }
+      groupMap.get(key).allDebts.push(d)
+    }
+
+    const groups = []
+    for (const group of groupMap.values()) {
+      // Untuk data legacy tanpa shared_event_id, kelompokkan jika ada >= 2 kartu atau mengandung rincian orang
+      const isValidGroup =
+        Boolean(group.sharedEventId) ||
+        group.allDebts.length >= 2 ||
+        Boolean(group.parsedPeopleCount)
+      if (!isValidGroup) continue
+
+      const visibleDebts = group.allDebts.filter((d) =>
+        debtFilter === 'paid' ? d.status === 'paid' : d.status !== 'paid',
+      )
+      for (const d of group.allDebts) {
+        groupedDebtIds.add(d.id)
+      }
+      if (visibleDebts.length === 0) continue
+
+      const paidCount = group.allDebts.filter((d) => d.status === 'paid').length
+      const totalCount = group.allDebts.length
+      const perPersonAmount = Number(group.allDebts[0]?.amount) || 0
+      const peopleCount = Math.max(
+        totalCount,
+        group.parsedPeopleCount || totalCount,
+      )
+      const itemsSum = group.itemsJson.reduce(
+        (sum, item) => sum + (Number(item.amount) || 0),
+        0,
+      )
+      const totalAmount =
+        itemsSum > 0 ? itemsSum : perPersonAmount * peopleCount
+
+      groups.push({
+        ...group,
+        visibleDebts,
+        paidCount,
+        totalCount,
+        perPersonAmount,
+        peopleCount,
+        totalAmount,
+      })
+    }
+
+    const regular = filteredDebts.filter((d) => !groupedDebtIds.has(d.id))
+    return { patunganEventGroups: groups, regularFilteredDebts: regular }
+  }, [debts, filteredDebts, debtFilter])
+
+  const toggleEventGroupExpanded = (groupKey) => {
+    setExpandedEventGroups((prev) => {
+      const next = new Set(prev)
+      if (next.has(groupKey)) next.delete(groupKey)
+      else next.add(groupKey)
+      return next
+    })
+  }
+
+  const handleShareOrCreateEventLink = async (group) => {
+    if (!supabase || !userId) return
+    if (group.sharedEventId) {
+      setSharingEventId(group.sharedEventId)
+      return
+    }
+
+    setCreatingLinkGroupKey(group.key)
+    setErrorMessage('')
+    try {
+      const { data: createdEvent, error: eventErr } = await supabase
+        .from('shared_events')
+        .insert({
+          share_token: generateShareToken(12),
+          user_id: userId,
+          title: group.title,
+          total_amount: group.totalAmount,
+          people_count: group.peopleCount,
+          include_self: group.peopleCount > group.totalCount,
+          per_person_amount: group.perPersonAmount,
+          items_json: group.itemsJson,
+          payment_info: null,
+          is_public: true,
+          ...getWorkspaceFields(activeWorkspace),
+        })
+        .select('id')
+        .single()
+      if (eventErr) throw eventErr
+
+      const debtIds = group.allDebts.map((d) => d.id)
+      if (debtIds.length > 0 && createdEvent?.id) {
+        const { error: linkErr } = await supabase
+          .from('debts')
+          .update({ shared_event_id: createdEvent.id })
+          .in('id', debtIds)
+        if (linkErr) throw linkErr
+      }
+
+      await fetchPlanningData()
+      setSharingEventId(createdEvent.id)
+    } catch (err) {
+      setErrorMessage(
+        err?.message || 'Gagal membuat link publik untuk acara patungan ini.',
+      )
+    } finally {
+      setCreatingLinkGroupKey(null)
+    }
+  }
+
+  const handleConfirmDeleteEventGroup = async () => {
+    if (!supabase || !eventGroupPendingDelete || isDeletingEventGroup) return
+    setIsDeletingEventGroup(true)
+    setErrorMessage('')
+    try {
+      const group = eventGroupPendingDelete
+      const debtIds = group.allDebts.map((d) => d.id)
+
+      // Reset converted_to_debt_id pada transaksi terkait agar bisa dipilih lagi bila perlu
+      if (debtIds.length > 0) {
+        await supabase
+          .from('transactions')
+          .update({ converted_to_debt_id: null })
+          .in('converted_to_debt_id', debtIds)
+
+        const { error: delDebtsErr } = await supabase
+          .from('debts')
+          .delete()
+          .in('id', debtIds)
+        if (delDebtsErr) throw delDebtsErr
+      }
+
+      if (group.sharedEventId) {
+        await supabase
+          .from('shared_events')
+          .delete()
+          .eq('id', group.sharedEventId)
+      }
+
+      setEventGroupPendingDelete(null)
+      showToast(
+        `${debtIds.length} catatan acara "${group.title}" berhasil dihapus.`,
+      )
+      await fetchPlanningData()
+    } catch (err) {
+      setErrorMessage(err?.message || 'Gagal menghapus grup acara patungan.')
+    } finally {
+      setIsDeletingEventGroup(false)
+    }
+  }
+
   // ==================== 4. RECURRING BILLS HANDLERS ====================
   const openAddBillModal = () => {
     setEditingBill(null)
@@ -1665,8 +1889,8 @@ export default function PlanningTab({
                 : 'Belum ada riwayat utang/piutang yang lunas.'}
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              {filteredDebts.map((debt) => {
+            (() => {
+              const renderDebtCard = (debt) => {
                 const isPiutang = debt.type === 'piutang'
                 const isPaid = debt.status === 'paid'
                 const totalAmt = Number(debt.amount) || 0
@@ -1870,8 +2094,124 @@ export default function PlanningTab({
                     })()}
                   </div>
                 )
-              })}
-            </div>
+              }
+
+              return (
+                <div className="space-y-4">
+                  {/* Grup Patungan Acara (Collapsible) */}
+                  {patunganEventGroups.map((group) => {
+                    const isExpanded = expandedEventGroups.has(group.key)
+                    const pct =
+                      group.totalCount > 0
+                        ? Math.round((group.paidCount / group.totalCount) * 100)
+                        : 0
+                    const isCreatingLink = creatingLinkGroupKey === group.key
+
+                    return (
+                      <div
+                        key={group.key}
+                        className="rounded-2xl border border-emerald-200/80 bg-emerald-50/40 p-4 dark:border-emerald-500/30 dark:bg-emerald-500/5"
+                      >
+                        <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold tracking-wide text-emerald-700 uppercase dark:bg-emerald-500/20 dark:text-emerald-300">
+                                <Users className="h-3 w-3" />
+                                <span>Patungan Acara</span>
+                              </span>
+                              {!group.sharedEventId && (
+                                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:bg-amber-500/20 dark:text-amber-300">
+                                  Belum Ada Link
+                                </span>
+                              )}
+                            </div>
+                            <h3 className="mt-1.5 text-sm font-extrabold text-slate-900 dark:text-white">
+                              {group.title}
+                            </h3>
+                            <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
+                              <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                                {group.paidCount} / {group.totalCount} orang
+                                lunas
+                              </span>{' '}
+                              • Total{' '}
+                              <span className="font-semibold">
+                                {formatRupiah(group.totalAmount)}
+                              </span>{' '}
+                              ({formatRupiah(group.perPersonAmount)}/org)
+                            </p>
+                            <div className="mt-2 h-1.5 w-full max-w-sm overflow-hidden rounded-full bg-emerald-200/70 dark:bg-slate-800">
+                              <div
+                                className="h-full rounded-full bg-emerald-500 transition-all"
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={isCreatingLink}
+                              onClick={() => handleShareOrCreateEventLink(group)}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-500 disabled:opacity-60"
+                            >
+                              {isCreatingLink ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Share2 className="h-3.5 w-3.5" />
+                              )}
+                              <span>
+                                {group.sharedEventId
+                                  ? 'Bagikan'
+                                  : 'Buat Link & Bagikan'}
+                              </span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => setEventGroupPendingDelete(group)}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-white px-3 py-2 text-xs font-semibold text-rose-600 transition hover:bg-rose-50 dark:border-rose-500/30 dark:bg-slate-900 dark:text-rose-400 dark:hover:bg-rose-500/15"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>Hapus Acara</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => toggleEventGroupExpanded(group.key)}
+                              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                            >
+                              <span>
+                                {isExpanded
+                                  ? 'Tutup'
+                                  : `Lihat (${group.visibleDebts.length})`}
+                              </span>
+                              {isExpanded ? (
+                                <ChevronUp className="h-3.5 w-3.5" />
+                              ) : (
+                                <ChevronDown className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          </div>
+                        </div>
+
+                        {isExpanded && (
+                          <div className="mt-3.5 grid grid-cols-1 gap-3 border-t border-emerald-200/70 pt-3.5 md:grid-cols-2 dark:border-emerald-500/20">
+                            {group.visibleDebts.map(renderDebtCard)}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
+
+                  {/* Utang / Piutang Reguler */}
+                  {regularFilteredDebts.length > 0 && (
+                    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                      {regularFilteredDebts.map(renderDebtCard)}
+                    </div>
+                  )}
+                </div>
+              )
+            })()
           )}
         </section>
       )}
@@ -3003,6 +3343,76 @@ export default function PlanningTab({
         onClose={() => setSharingEventId(null)}
         sharedEventId={sharingEventId}
       />
+
+      {/* Modal Konfirmasi Hapus Grup Patungan Acara Sekaligus */}
+      {eventGroupPendingDelete && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 backdrop-blur-xs sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md rounded-t-3xl border border-slate-200 bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-rose-100 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400">
+                  <Trash2 className="h-5 w-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                    Hapus Acara Sekaligus?
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {eventGroupPendingDelete.title}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isDeletingEventGroup}
+                onClick={() => setEventGroupPendingDelete(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <p className="mt-3.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              Hapus semua{' '}
+              <span className="font-bold text-slate-900 dark:text-white">
+                {eventGroupPendingDelete.allDebts.length} catatan piutang
+              </span>{' '}
+              untuk acara{' '}
+              <span className="font-bold text-slate-900 dark:text-white">
+                &ldquo;{eventGroupPendingDelete.title}&rdquo;
+              </span>{' '}
+              sekaligus? Tindakan ini tidak dapat dibatalkan.
+            </p>
+
+            <div className="mt-5 grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={isDeletingEventGroup}
+                onClick={() => setEventGroupPendingDelete(null)}
+                className="rounded-xl border border-slate-200 bg-white py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingEventGroup}
+                onClick={handleConfirmDeleteEventGroup}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-rose-600 py-2.5 text-xs font-bold text-white hover:bg-rose-500 disabled:opacity-60"
+              >
+                {isDeletingEventGroup ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <span>Ya, Hapus Semua</span>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
