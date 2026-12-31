@@ -74,10 +74,31 @@ export default function ShareEventModal({ isOpen, onClose, sharedEventId }) {
 
   const waText = useMemo(() => {
     if (!eventData) return ''
+    const totalCollected = members.reduce(
+      (s, m) => s + (Number(m.paid_amount) || 0),
+      0,
+    )
+    const sumMembers = members.reduce(
+      (s, m) => s + (Number(m.amount) || 0),
+      0,
+    )
+    const targetCollect =
+      sumMembers > 0 ? sumMembers : Number(eventData.total_amount) || 0
+    const allPaid =
+      members.length > 0 && members.every((m) => m.status === 'paid')
+    const totalRemaining = allPaid
+      ? 0
+      : Math.max(0, targetCollect - totalCollected)
+
     const lines = [
       `*REKAP PATUNGAN: ${eventData.title}*`,
       `Total Belanja: ${formatRupiahPlain(eventData.total_amount)}`,
       `Dibagi ${eventData.people_count} orang: *${formatRupiahPlain(eventData.per_person_amount)}/orang*`,
+      `Terkumpul: ${formatRupiahPlain(totalCollected)} | ${
+        totalRemaining > 0
+          ? `Kurang: ${formatRupiahPlain(totalRemaining)}`
+          : 'Lunas 100% ✅'
+      }`,
     ]
 
     const items = Array.isArray(eventData.items_json)
@@ -99,7 +120,7 @@ export default function ShareEventModal({ isOpen, onClose, sharedEventId }) {
           lines.push(`✅ ${m.person_name} (Lunas)`)
         } else if (paidAmt > 0) {
           lines.push(
-            `⏳ ${m.person_name} (Cicil ${formatRupiahPlain(paidAmt)} / ${formatRupiahPlain(m.amount)})`,
+            `⏳ ${m.person_name} (${formatRupiahPlain(paidAmt)} / ${formatRupiahPlain(m.amount)})`,
           )
         } else {
           lines.push(`⏳ ${m.person_name} (Belum)`)

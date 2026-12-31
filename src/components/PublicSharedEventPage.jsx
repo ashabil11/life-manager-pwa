@@ -79,8 +79,26 @@ export default function PublicSharedEventPage({ token }) {
     () => members.filter((m) => m.is_paid).length,
     [members],
   )
-  const progressPct =
-    members.length > 0 ? Math.round((paidCount / members.length) * 100) : 0
+  const totalCollected = useMemo(
+    () => members.reduce((s, m) => s + (Number(m.paid_amount) || 0), 0),
+    [members],
+  )
+  const targetCollect = useMemo(() => {
+    const sumMembers = members.reduce(
+      (s, m) => s + (Number(m.total_amount) || 0),
+      0,
+    )
+    return sumMembers > 0 ? sumMembers : Number(eventData?.total_amount) || 0
+  }, [members, eventData])
+  const allPaid = members.length > 0 && paidCount === members.length
+  const totalRemaining = allPaid
+    ? 0
+    : Math.max(0, targetCollect - totalCollected)
+  const progressPct = allPaid
+    ? 100
+    : targetCollect > 0
+      ? Math.min(100, Math.round((totalCollected / targetCollect) * 100))
+      : 0
 
   const handleCopyPaymentInfo = async () => {
     if (!eventData?.payment_info) return
@@ -195,16 +213,36 @@ export default function PublicSharedEventPage({ token }) {
           </div>
         </div>
 
-        {/* Progress Pembayaran */}
+        {/* Progress Pembayaran Berbasis Nominal */}
         <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-2xs dark:border-slate-800/80 dark:bg-slate-900">
-          <div className="flex items-center justify-between text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="inline-flex items-center gap-1.5 font-bold text-slate-800 dark:text-slate-100">
               <Users className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
               <span>Progress Pembayaran</span>
             </span>
-            <span className="font-bold text-emerald-600 dark:text-emerald-400">
-              {paidCount} dari {members.length} orang lunas ({progressPct}%)
+            {totalRemaining <= 0 ? (
+              <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+                Lunas 100%
+              </span>
+            ) : (
+              <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                {progressPct}% ({paidCount}/{members.length} lunas)
+              </span>
+            )}
+          </div>
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-slate-600 dark:text-slate-300">
+              Terkumpul:{' '}
+              <strong className="text-emerald-700 dark:text-emerald-400">
+                {formatRupiah(totalCollected)}
+              </strong>{' '}
+              / {formatRupiah(targetCollect)}
             </span>
+            {totalRemaining > 0 && (
+              <span className="font-bold text-rose-600 dark:text-rose-400">
+                Kurang {formatRupiah(totalRemaining)}
+              </span>
+            )}
           </div>
           <div className="mt-2.5 h-2.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
             <div

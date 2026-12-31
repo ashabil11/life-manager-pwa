@@ -176,6 +176,13 @@ export default function PlanningTab({
   const [settlingDebt, setSettlingDebt] = useState(null)
   const [sharingEventId, setSharingEventId] = useState(null)
   const [addingExpenseEventId, setAddingExpenseEventId] = useState(null)
+  const [coveringEventGroup, setCoveringEventGroup] = useState(null)
+  const [coverPayerDebtId, setCoverPayerDebtId] = useState('')
+  const [coverCustomPayer, setCoverCustomPayer] = useState('')
+  const [coverWalletId, setCoverWalletId] = useState('')
+  const [coverAmount, setCoverAmount] = useState('')
+  const [coverDate, setCoverDate] = useState(getTodayDateString())
+  const [isCoveringEvent, setIsCoveringEvent] = useState(false)
   const [expandedEventGroups, setExpandedEventGroups] = useState(() => new Set())
   const [creatingLinkGroupKey, setCreatingLinkGroupKey] = useState(null)
   const [eventGroupPendingDelete, setEventGroupPendingDelete] = useState(null)
@@ -1290,6 +1297,24 @@ export default function PlanningTab({
       const totalAmount =
         calculatedTotal > 0 ? calculatedTotal : itemsSum
 
+      const totalCollected = group.allDebts.reduce(
+        (sum, d) => sum + (Number(d.paid_amount) || 0),
+        0,
+      )
+      const targetCollect = group.allDebts.reduce(
+        (sum, d) => sum + (Number(d.amount) || 0),
+        0,
+      )
+      const allPaid = totalCount > 0 && paidCount === totalCount
+      const totalRemaining = allPaid
+        ? 0
+        : Math.max(0, targetCollect - totalCollected)
+      const progressPct = allPaid
+        ? 100
+        : targetCollect > 0
+          ? Math.min(100, Math.round((totalCollected / targetCollect) * 100))
+          : 0
+
       groups.push({
         ...group,
         visibleDebts,
@@ -1298,6 +1323,10 @@ export default function PlanningTab({
         perPersonAmount,
         peopleCount,
         totalAmount,
+        totalCollected,
+        targetCollect,
+        totalRemaining,
+        progressPct,
       })
     }
 
@@ -1416,6 +1445,142 @@ export default function PlanningTab({
       setErrorMessage(err?.message || 'Gagal menghapus grup acara patungan.')
     } finally {
       setIsDeletingEventGroup(false)
+    }
+  }
+
+  const openCoverEventModal = (group) => {
+    const unpaidDebts = group.allDebts.filter((d) => d.status !== 'paid')
+    setCoveringEventGroup(group)
+    setCoverPayerDebtId(unpaidDebts[0]?.id || 'custom')
+    setCoverCustomPayer('')
+    setCoverWalletId(wallets[0]?.id || '')
+    setCoverAmount(String(Math.round(group.totalRemaining || 0)))
+    setCoverDate(getTodayDateString())
+  }
+
+  const handleConfirmCoverEventRemaining = async (e) => {
+    e.preventDefault()
+    if (!supabase || !userId || !coveringEventGroup || isCoveringEvent) return
+
+    const numericCover = Number(coverAmount) || 0
+    if (numericCover <= 0) {
+      setErrorMessage('Nominal cover harus lebih dari 0.')
+      return
+    }
+    if (!coverWalletId) {
+      setErrorMessage('Pilih dompet tujuan masuknya dana terlebih dahulu.')
+      return
+    }
+
+    const payerDebt =
+      coverPayerDebtId && coverPayerDebtId !== 'custom'
+        ? coveringEventGroup.allDebts.find((d) => d.id === coverPayerDebtId)
+        : null
+    const payerName = payerDebt
+      ? payerDebt.person_name
+      : coverCustomPayer.trim()
+
+    if (!payerName) {
+      setErrorMessage('Pilih atau ketik nama pembayar / donatur.')
+      return
+    }
+
+    setIsCoveringEvent(true)
+    setErrorMessage('')
+    try {
+      const payDate = coverDate || getTodayDateString()
+      const nowIso = new Date().toISOString()
+
+      // 1. Catat 1x transaksi Pemasukan ke dompet tujuan (anti double-counting)
+      const { categoryId, subcategoryId } = await resolveCategoryAndSub(
+        'income',
+        'patungan',
+        'reimburse',
+        'Patungan Masuk',
+      )
+      const { data: txData, error: txErr } = await supabase
+        .from('transactions')
+        .insert({
+          user_id: userId,
+          wallet_id: coverWalletId,
+          category_id: categoryId,
+          subcategory_id: subcategoryId,
+          type: 'income',
+          amount: numericCover,
+          transaction_date: payDate,
+          description: `Cover Sisa Patungan ${coveringEventGroup.title} oleh ${payerName}`,
+          ...getWorkspaceFields(activeWorkspace, true),
+        })
+        .select('id')
+        .single()
+      if (txErr) throw txErr
+
+      // 2. Update kartu pembayar (izinkan overpayment: paid_amount > amount)
+      if (payerDebt) {
+        const nextPaid = (Number(payerDebt.paid_amount) || 0) + numericCover
+        const baseDesc = (payerDebt.description || '').trim()
+        const nextDesc = baseDesc.includes('+Cover sisa acara')
+          ? baseDesc
+          : `${baseDesc}${baseDesc ? ' • ' : ''}+Cover sisa acara`
+        const { error: payerErr } = await supabase
+          .from('debts')
+          .update({
+            paid_amount: nextPaid,
+            status: 'paid',
+            paid_at: nowIso,
+            description: nextDesc,
+          })
+          .eq('id', payerDebt.id)
+        if (payerErr) throw payerErr
+
+        await supabase.from('debt_payments').insert({
+          debt_id: payerDebt.id,
+          user_id: userId,
+          wallet_id: coverWalletId,
+          amount: numericCover,
+          admin_fee: 0,
+          payment_date: payDate,
+          transaction_id: txData?.id || null,
+          ...getWorkspaceFields(activeWorkspace),
+        })
+      }
+
+      // 3. Tandai semua anggota lain yang belum lunas sebagai Lunas (tanpa ubah paid_amount / tanpa mutasi dompet)
+      const otherUnpaid = coveringEventGroup.allDebts.filter(
+        (d) => d.status !== 'paid' && d.id !== payerDebt?.id,
+      )
+      for (const d of otherUnpaid) {
+        const rem = Math.max(
+          0,
+          (Number(d.amount) || 0) - (Number(d.paid_amount) || 0),
+        )
+        const baseDesc = (d.description || '').trim()
+        const coverNote = `Sisa ${formatRupiah(rem)} di-cover oleh ${payerName}`
+        const nextDesc = baseDesc
+          ? `${baseDesc} • ${coverNote}`
+          : coverNote
+        await supabase
+          .from('debts')
+          .update({
+            status: 'paid',
+            paid_at: nowIso,
+            description: nextDesc,
+          })
+          .eq('id', d.id)
+      }
+
+      onFinanceChanged?.()
+      setCoveringEventGroup(null)
+      showToast(
+        `Sisa acara "${coveringEventGroup.title}" (${formatRupiah(numericCover)}) di-cover oleh ${payerName} — Lunas 100%!`,
+      )
+      await fetchPlanningData()
+    } catch (err) {
+      setErrorMessage(
+        err?.message || 'Gagal memproses cover sisa kekurangan acara.',
+      )
+    } finally {
+      setIsCoveringEvent(false)
     }
   }
 
@@ -2119,10 +2284,7 @@ export default function PlanningTab({
                   {/* Grup Patungan Acara (Collapsible) */}
                   {patunganEventGroups.map((group) => {
                     const isExpanded = expandedEventGroups.has(group.key)
-                    const pct =
-                      group.totalCount > 0
-                        ? Math.round((group.paidCount / group.totalCount) * 100)
-                        : 0
+                    const pct = group.progressPct
                     const isCreatingLink = creatingLinkGroupKey === group.key
 
                     return (
@@ -2137,6 +2299,11 @@ export default function PlanningTab({
                                 <Users className="h-3 w-3" />
                                 <span>Patungan Acara</span>
                               </span>
+                              {group.totalRemaining <= 0 && (
+                                <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                                  Lunas 100%
+                                </span>
+                              )}
                               {!group.sharedEventId && (
                                 <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:bg-amber-500/20 dark:text-amber-300">
                                   Belum Ada Link
@@ -2147,17 +2314,28 @@ export default function PlanningTab({
                               {group.title}
                             </h3>
                             <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
+                              Terkumpul{' '}
                               <span className="font-bold text-emerald-700 dark:text-emerald-400">
-                                {group.paidCount} / {group.totalCount} orang
-                                lunas
+                                {formatRupiah(group.totalCollected)}
                               </span>{' '}
-                              • Total{' '}
-                              <span className="font-semibold">
-                                {formatRupiah(group.totalAmount)}
-                              </span>{' '}
-                              ({formatRupiah(group.perPersonAmount)}/org)
+                              / {formatRupiah(group.targetCollect)}
+                              {group.totalRemaining > 0 && (
+                                <>
+                                  {' '}
+                                  •{' '}
+                                  <span className="font-bold text-rose-600 dark:text-rose-400">
+                                    Kurang {formatRupiah(group.totalRemaining)}
+                                  </span>
+                                </>
+                              )}
                             </p>
-                            <div className="mt-2 h-1.5 w-full max-w-sm overflow-hidden rounded-full bg-emerald-200/70 dark:bg-slate-800">
+                            <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                              {group.paidCount} / {group.totalCount} orang lunas
+                              • {pct}% • Total Acara{' '}
+                              {formatRupiah(group.totalAmount)} (
+                              {formatRupiah(group.perPersonAmount)}/org)
+                            </p>
+                            <div className="mt-2 h-2 w-full max-w-sm overflow-hidden rounded-full bg-emerald-200/70 dark:bg-slate-800">
                               <div
                                 className="h-full rounded-full bg-emerald-500 transition-all"
                                 style={{ width: `${pct}%` }}
@@ -2183,6 +2361,17 @@ export default function PlanningTab({
                                   : 'Buat Link & Bagikan'}
                               </span>
                             </button>
+
+                            {group.totalRemaining > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => openCoverEventModal(group)}
+                                className="inline-flex items-center gap-1 rounded-xl bg-amber-500 px-3 py-2 text-xs font-bold text-slate-950 shadow-xs transition hover:bg-amber-400"
+                              >
+                                <Coins className="h-3.5 w-3.5" />
+                                <span>Cover Sisa</span>
+                              </button>
+                            )}
 
                             {group.sharedEventId && (
                               <button
@@ -3387,6 +3576,160 @@ export default function PlanningTab({
           await fetchPlanningData()
         }}
       />
+
+      {/* Modal Cover Sisa Kekurangan Acara */}
+      {coveringEventGroup && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 backdrop-blur-xs sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl border border-slate-200 bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  Cover Sisa Kekurangan Acara
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {coveringEventGroup.title} • Kurang{' '}
+                  {formatRupiah(coveringEventGroup.totalRemaining)}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isCoveringEvent}
+                onClick={() => setCoveringEventGroup(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleConfirmCoverEventRemaining}
+              className="mt-4 space-y-3.5"
+            >
+              <div className="rounded-xl border border-amber-200/80 bg-amber-50/70 px-3 py-2.5 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+                Hanya mencatat <strong>1x pemasukan</strong> ke dompet tujuan &
+                otomatis menandai semua anggota lain sebagai{' '}
+                <strong>Lunas</strong> (status grup langsung{' '}
+                <strong>Lunas 100%</strong>).
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Dibayar / Di-cover Oleh
+                </label>
+                <select
+                  value={coverPayerDebtId}
+                  onChange={(e) => setCoverPayerDebtId(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm font-medium text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                >
+                  {coveringEventGroup.allDebts
+                    .filter((d) => d.status !== 'paid')
+                    .map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.person_name} (kurang{' '}
+                        {formatRupiah(
+                          Math.max(
+                            0,
+                            (Number(d.amount) || 0) -
+                              (Number(d.paid_amount) || 0),
+                          ),
+                        )}
+                        )
+                      </option>
+                    ))}
+                  <option value="custom">
+                    Ketik nama pembayar / donatur lain...
+                  </option>
+                </select>
+              </div>
+
+              {coverPayerDebtId === 'custom' && (
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    Nama Pembayar / Donatur
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={coverCustomPayer}
+                    onChange={(e) => setCoverCustomPayer(e.target.value)}
+                    placeholder="Contoh: Donatur / Bos / Pak Budi"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Nominal Cover (Rp)
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  required
+                  value={formatNumberInput(coverAmount)}
+                  onChange={(e) =>
+                    setCoverAmount(e.target.value.replace(/\D/g, ''))
+                  }
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+                {Number(coverAmount) > 0 && (
+                  <p className="mt-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                    Terbaca: {terbilangRupiah(Number(coverAmount))}
+                  </p>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    Dompet Tujuan
+                  </label>
+                  <select
+                    required
+                    value={coverWalletId}
+                    onChange={(e) => setCoverWalletId(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2.5 text-xs font-medium text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  >
+                    {wallets.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    Tanggal Bayar
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={coverDate}
+                    onChange={(e) => setCoverDate(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2.5 text-xs text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={isCoveringEvent}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-amber-500 py-3 text-sm font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-60"
+              >
+                {isCoveringEvent ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <span>Konfirmasi Cover & Lunaskan Acara</span>
+                )}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Modal Konfirmasi Hapus Grup Patungan Acara Sekaligus */}
       {eventGroupPendingDelete && (
