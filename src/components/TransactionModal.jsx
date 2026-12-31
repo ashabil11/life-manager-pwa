@@ -40,10 +40,12 @@ export default function TransactionModal({
   userId,
   wallets: externalWallets,
   categories: externalCategories,
+  editingTransaction = null,
   onSaved,
   onBudgetAlert,
   onTransactionCreated,
 }) {
+  const isEditMode = Boolean(editingTransaction?.id)
   const { activeWorkspace } = useWorkspace()
   const [wallets, setWallets] = useState(externalWallets || [])
   const [categories, setCategories] = useState(externalCategories || [])
@@ -101,32 +103,86 @@ export default function TransactionModal({
     setIsSplitBill(false)
     setMyShareAmount('')
     setSplitFriends([{ id: '1', name: '', amount: '' }])
-    setTxType('expense')
-    setTxAmount('')
-    setTxDate(getTodayDateString())
-    setTxDescription('')
-    setTxEventTag('')
-    setTxItems([])
-    setSyncTotalFromItems(true)
     setReceiptFile(null)
-    setReceiptPreview('')
     setShowLargeTxConfirm(false)
-    setTxSubCategoryId('')
     setIsAddingSubCat(false)
     setNewSubCatName('')
     setSubCatError('')
+
+    if (editingTransaction?.id) {
+      const editType = editingTransaction.type || 'expense'
+      setTxType(editType)
+      setTxAmount(String(Math.round(Number(editingTransaction.amount) || 0)))
+      setTxDate(editingTransaction.transaction_date || getTodayDateString())
+      if (editType === 'transfer') {
+        const meta = parseTransferDescription(editingTransaction.description)
+        setTxDescription(meta?.note || '')
+        setTxEventTag('')
+        setTxItems([])
+        setSyncTotalFromItems(true)
+      } else {
+        setTxDescription(editingTransaction.description || '')
+        setTxEventTag(editingTransaction.event_tag || '')
+        const existingItems = Array.isArray(editingTransaction.items_json)
+          ? editingTransaction.items_json.map((it, idx) => ({
+              id: `edit-${idx}-${Date.now()}`,
+              name: it?.name || '',
+              qty: Math.max(1, Number(it?.qty) || 1),
+              amount: String(Math.round(Number(it?.amount) || 0)),
+            }))
+          : []
+        setTxItems(existingItems)
+        setSyncTotalFromItems(existingItems.length === 0)
+      }
+      setReceiptPreview(editingTransaction.receipt_url || '')
+    } else {
+      setTxType('expense')
+      setTxAmount('')
+      setTxDate(getTodayDateString())
+      setTxDescription('')
+      setTxEventTag('')
+      setTxItems([])
+      setSyncTotalFromItems(true)
+      setReceiptPreview('')
+      setTxSubCategoryId('')
+    }
 
     const initializeChoices = (wList, cList) => {
       const activeWallets = (wList || []).filter((w) => !w.is_archived)
       setWallets(activeWallets)
       setCategories(cList)
-      setTxWalletId(activeWallets[0]?.id ?? '')
-      setTxDestWalletId(activeWallets[1]?.id ?? activeWallets[0]?.id ?? '')
-      const firstExpense = cList.find(
-        (c) => c.type === 'expense' && !c.parent_id,
-      )
-      setTxCategoryId(firstExpense?.id ?? '')
-      setTxSubCategoryId('')
+      if (editingTransaction?.id) {
+        setTxWalletId(editingTransaction.wallet_id || activeWallets[0]?.id || '')
+        if (editingTransaction.type === 'transfer') {
+          const meta = parseTransferDescription(editingTransaction.description)
+          setTxDestWalletId(
+            meta?.destWalletId ||
+              activeWallets[1]?.id ||
+              activeWallets[0]?.id ||
+              '',
+          )
+          setTxCategoryId('')
+          setTxSubCategoryId('')
+        } else {
+          setTxDestWalletId(activeWallets[1]?.id ?? activeWallets[0]?.id ?? '')
+          const fallbackCat = cList.find(
+            (c) =>
+              c.type === (editingTransaction.type || 'expense') && !c.parent_id,
+          )
+          setTxCategoryId(
+            editingTransaction.category_id || fallbackCat?.id || '',
+          )
+          setTxSubCategoryId(editingTransaction.subcategory_id || '')
+        }
+      } else {
+        setTxWalletId(activeWallets[0]?.id ?? '')
+        setTxDestWalletId(activeWallets[1]?.id ?? activeWallets[0]?.id ?? '')
+        const firstExpense = cList.find(
+          (c) => c.type === 'expense' && !c.parent_id,
+        )
+        setTxCategoryId(firstExpense?.id ?? '')
+        setTxSubCategoryId('')
+      }
     }
 
     const computeBalances = async (wList) => {
@@ -134,7 +190,7 @@ export default function TransactionModal({
       const { data: txData } = await applyWorkspaceScope(
         supabase
           .from('transactions')
-          .select('wallet_id, type, amount, description, event_tag'),
+          .select('id, wallet_id, type, amount, description, event_tag'),
         userId,
         activeWorkspace,
       )
@@ -146,6 +202,10 @@ export default function TransactionModal({
       for (const tx of txData || []) {
         if (tx.event_tag && tx.event_tag.trim()) {
           tagSet.add(tx.event_tag.trim())
+        }
+        // Saat mode Edit, abaikan transaksi yang sedang diedit agar Pratinjau Saldo akurat
+        if (editingTransaction?.id && tx.id === editingTransaction.id) {
+          continue
         }
         const amt = Number(tx.amount) || 0
         if (tx.type === 'income') {
@@ -759,7 +819,9 @@ export default function TransactionModal({
         setTxCategoryId(newCat.id)
       }
 
-      let receiptUrl = null
+      let receiptUrl = isEditMode
+        ? editingTransaction?.receipt_url || null
+        : null
 
       if (receiptFile) {
         const compressedBlob = await compressReceiptImage(receiptFile, 1280, 0.75)
@@ -828,6 +890,18 @@ export default function TransactionModal({
               ...getWorkspaceFields(activeWorkspace, true),
             }
 
+      if (isEditMode) {
+        const { error: updateErr } = await supabase
+          .from('transactions')
+          .update(payload)
+          .eq('id', editingTransaction.id)
+        if (updateErr) throw updateErr
+
+        onSaved?.('Transaksi berhasil diperbarui!')
+        onClose()
+        return
+      }
+
       const { data: insertedTx, error } = await supabase
         .from('transactions')
         .insert(payload)
@@ -895,9 +969,9 @@ export default function TransactionModal({
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
           <h3
             id="global-tx-modal-title"
-            className="text-base font-bold text-slate-900"
+            className="text-base font-bold text-slate-900 dark:text-white"
           >
-            Catat Transaksi
+            {isEditMode ? 'Edit Transaksi' : 'Catat Transaksi'}
           </h3>
           <button
             type="button"
@@ -1836,9 +1910,11 @@ export default function TransactionModal({
                 </>
               ) : (
                 <span>
-                  {txType === 'transfer'
-                    ? 'Simpan Transfer'
-                    : 'Simpan Transaksi'}
+                  {isEditMode
+                    ? 'Simpan Perubahan'
+                    : txType === 'transfer'
+                      ? 'Simpan Transfer'
+                      : 'Simpan Transaksi'}
                 </span>
               )}
             </button>

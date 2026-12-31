@@ -132,8 +132,9 @@ export default function FinanceTab({
     return () => onMultiSelectChange?.(false)
   }, [isSelectMode, onMultiSelectChange])
 
-  // Modal tambah transaksi
+  // Modal tambah / edit transaksi
   const [isTxModalOpen, setIsTxModalOpen] = useState(false)
+  const [editingTx, setEditingTx] = useState(null)
   const [deletingTxId, setDeletingTxId] = useState(null)
 
   // Modal tambah/edit dompet & arsip
@@ -1518,28 +1519,47 @@ export default function FinanceTab({
                       {isIncome ? '+' : isTransfer ? '' : '-'}
                       {formatRupiah(tx.amount)}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setTxPendingDelete({
-                          tx,
-                          categoryName:
-                            category?.name ||
-                            (isTransfer ? 'Transfer' : 'Tanpa Kategori'),
-                          walletName: wallet?.name || 'Dompet',
-                          noteText,
-                        })
-                      }
-                      disabled={deletingTxId === tx.id}
-                      aria-label="Hapus transaksi"
-                      className="rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
-                    >
-                      {deletingTxId === tx.id ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Trash2 className="h-3.5 w-3.5" />
-                      )}
-                    </button>
+                    {!isSelectMode && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setEditingTx(tx)
+                            setIsTxModalOpen(true)
+                          }}
+                          aria-label="Edit transaksi"
+                          title="Edit transaksi"
+                          className="rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setTxPendingDelete({
+                              tx,
+                              categoryName:
+                                category?.name ||
+                                (isTransfer ? 'Transfer' : 'Tanpa Kategori'),
+                              walletName: wallet?.name || 'Dompet',
+                              noteText,
+                            })
+                          }}
+                          disabled={deletingTxId === tx.id}
+                          aria-label="Hapus transaksi"
+                          title="Hapus transaksi"
+                          className="rounded-lg p-1.5 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50 dark:hover:bg-rose-500/15 dark:hover:text-rose-400"
+                        >
+                          {deletingTxId === tx.id ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </>
+                    )}
                   </div>
                   </div>
 
@@ -1636,14 +1656,24 @@ export default function FinanceTab({
         </div>
       )}
 
-      {/* Modal Tambah Transaksi (termasuk Transfer & Struk) */}
+      {/* Modal Tambah / Edit Transaksi (termasuk Transfer & Struk) */}
       <TransactionModal
         isOpen={isTxModalOpen}
-        onClose={() => setIsTxModalOpen(false)}
+        onClose={() => {
+          setIsTxModalOpen(false)
+          setEditingTx(null)
+        }}
         userId={userId}
         wallets={wallets}
         categories={categories}
-        onSaved={fetchFinanceData}
+        editingTransaction={editingTx}
+        onSaved={(msg) => {
+          if (typeof msg === 'string' && msg) {
+            setToastMessage(msg)
+            setTimeout(() => setToastMessage(''), 3500)
+          }
+          fetchFinanceData()
+        }}
         onBudgetAlert={onBudgetAlert}
         onTransactionCreated={onTransactionCreated}
       />
