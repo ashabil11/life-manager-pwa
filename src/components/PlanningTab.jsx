@@ -1284,8 +1284,9 @@ export default function PlanningTab({
         (sum, item) => sum + (Number(item.amount) || 0),
         0,
       )
+      const calculatedTotal = Math.round(perPersonAmount * peopleCount)
       const totalAmount =
-        itemsSum > 0 ? itemsSum : perPersonAmount * peopleCount
+        calculatedTotal > 0 ? calculatedTotal : itemsSum
 
       groups.push({
         ...group,
@@ -1312,7 +1313,10 @@ export default function PlanningTab({
   }
 
   const handleShareOrCreateEventLink = async (group) => {
-    if (!supabase || !userId) return
+    if (!supabase || !userId) {
+      showToast('Sesi pengguna belum siap. Coba muat ulang halaman.')
+      return
+    }
     if (group.sharedEventId) {
       setSharingEventId(group.sharedEventId)
       return
@@ -1321,27 +1325,35 @@ export default function PlanningTab({
     setCreatingLinkGroupKey(group.key)
     setErrorMessage('')
     try {
+      const wsFields = getWorkspaceFields(activeWorkspace)
+      const payload = {
+        share_token: generateShareToken(12),
+        user_id: userId,
+        workspace_id: wsFields?.workspace_id ?? null,
+        title: (group.title || 'Patungan Acara').trim(),
+        total_amount: Math.round(Number(group.totalAmount) || 0),
+        people_count: Math.max(1, Math.round(Number(group.peopleCount) || 1)),
+        include_self: Boolean(group.peopleCount > group.totalCount),
+        per_person_amount: Math.round(Number(group.perPersonAmount) || 0),
+        items_json: Array.isArray(group.itemsJson) ? group.itemsJson : [],
+        payment_info: null,
+        is_public: true,
+      }
+
       const { data: createdEvent, error: eventErr } = await supabase
         .from('shared_events')
-        .insert({
-          share_token: generateShareToken(12),
-          user_id: userId,
-          title: group.title,
-          total_amount: group.totalAmount,
-          people_count: group.peopleCount,
-          include_self: group.peopleCount > group.totalCount,
-          per_person_amount: group.perPersonAmount,
-          items_json: group.itemsJson,
-          payment_info: null,
-          is_public: true,
-          ...getWorkspaceFields(activeWorkspace),
-        })
-        .select('id')
+        .insert(payload)
+        .select('*')
         .single()
       if (eventErr) throw eventErr
+      if (!createdEvent?.id) {
+        throw new Error(
+          'Server tidak mengembalikan ID acara. Periksa RLS policy tabel shared_events.',
+        )
+      }
 
       const debtIds = group.allDebts.map((d) => d.id)
-      if (debtIds.length > 0 && createdEvent?.id) {
+      if (debtIds.length > 0) {
         const { error: linkErr } = await supabase
           .from('debts')
           .update({ shared_event_id: createdEvent.id })
@@ -1349,12 +1361,16 @@ export default function PlanningTab({
         if (linkErr) throw linkErr
       }
 
-      await fetchPlanningData()
+      // Langsung buka modal Share segera setelah berhasil
       setSharingEventId(createdEvent.id)
+      showToast('Link publik acara berhasil dibuat!')
+      await fetchPlanningData()
     } catch (err) {
-      setErrorMessage(
-        err?.message || 'Gagal membuat link publik untuk acara patungan ini.',
-      )
+      console.error('[Buat Link Patungan]', err)
+      const msg =
+        err?.message || 'Gagal membuat link publik untuk acara patungan ini.'
+      setErrorMessage(`Gagal membuat link: ${msg}`)
+      showToast(`Gagal membuat link: ${msg}`)
     } finally {
       setCreatingLinkGroupKey(null)
     }
