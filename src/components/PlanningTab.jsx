@@ -17,10 +17,13 @@ import {
   X,
 } from 'lucide-react'
 import {
+  encodeTransferDescription,
+  formatNumberInput,
   formatRupiah,
   formatShortDate,
   getCurrentMonthRange,
   getTodayDateString,
+  terbilangRupiah,
 } from '../lib/format'
 import {
   applyWorkspaceScope,
@@ -100,11 +103,19 @@ export default function PlanningTab({
   const [debtAmount, setDebtAmount] = useState('')
   const [debtDescription, setDebtDescription] = useState('')
   const [debtDueDate, setDebtDueDate] = useState('')
+  const [debtFromInternalWallet, setDebtFromInternalWallet] = useState(false)
+  const [debtSourceWalletId, setDebtSourceWalletId] = useState('')
+  const [debtDestWalletId, setDebtDestWalletId] = useState('')
+  const [debtAutoTransfer, setDebtAutoTransfer] = useState(true)
   const [isSavingDebt, setIsSavingDebt] = useState(false)
 
-  // Settle Debt modal
+  // Settle / Bayar Cicilan Debt modal
   const [settlingDebt, setSettlingDebt] = useState(null)
   const [settleWalletId, setSettleWalletId] = useState('')
+  const [settleAmount, setSettleAmount] = useState('')
+  const [settleAdminFee, setSettleAdminFee] = useState('0')
+  const [settleDate, setSettleDate] = useState(getTodayDateString)
+  const [settleAutoRecord, setSettleAutoRecord] = useState(true)
   const [isSettlingDebt, setIsSettlingDebt] = useState(false)
 
   // 4. Recurring Bills state
@@ -469,6 +480,10 @@ export default function PlanningTab({
     setDebtAmount('')
     setDebtDescription('')
     setDebtDueDate('')
+    setDebtFromInternalWallet(false)
+    setDebtSourceWalletId(wallets[0]?.id ?? '')
+    setDebtDestWalletId(wallets[1]?.id ?? wallets[0]?.id ?? '')
+    setDebtAutoTransfer(true)
     setIsDebtModalOpen(true)
   }
 
@@ -482,6 +497,16 @@ export default function PlanningTab({
       return
     }
 
+    const useInternalSource =
+      debtType === 'hutang' && debtFromInternalWallet && Boolean(debtSourceWalletId)
+
+    if (useInternalSource && debtAutoTransfer) {
+      if (!debtDestWalletId || debtDestWalletId === debtSourceWalletId) {
+        setErrorMessage('Dompet penerima harus berbeda dari dompet sumber.')
+        return
+      }
+    }
+
     setIsSavingDebt(true)
     setErrorMessage('')
     try {
@@ -490,13 +515,42 @@ export default function PlanningTab({
         type: debtType,
         person_name: trimmedPerson,
         amount: numericAmount,
+        paid_amount: 0,
+        source_wallet_id: useInternalSource ? debtSourceWalletId : null,
         description: debtDescription.trim() || null,
         due_date: debtDueDate || null,
         status: 'unpaid',
         ...getWorkspaceFields(activeWorkspace),
       })
       if (error) throw error
+
+      // Jika bersumber dari dompet sendiri & auto-transfer aktif, buat transaksi transfer sekarang
+      if (useInternalSource && debtAutoTransfer && debtDestWalletId) {
+        const srcName =
+          wallets.find((w) => w.id === debtSourceWalletId)?.name || 'Dompet'
+        const { error: txErr } = await supabase.from('transactions').insert({
+          user_id: userId,
+          wallet_id: debtSourceWalletId,
+          category_id: null,
+          type: 'transfer',
+          amount: numericAmount,
+          transaction_date: getTodayDateString(),
+          description: encodeTransferDescription(
+            debtDestWalletId,
+            `Pinjam dari ${srcName} - ${trimmedPerson}`,
+          ),
+          ...getWorkspaceFields(activeWorkspace, true),
+        })
+        if (txErr) throw txErr
+        onFinanceChanged?.()
+      }
+
       setIsDebtModalOpen(false)
+      showToast(
+        useInternalSource && debtAutoTransfer
+          ? 'Utang dicatat & transfer saldo berhasil dibuat!'
+          : 'Catatan utang/piutang disimpan.',
+      )
       await fetchPlanningData()
     } catch (err) {
       setErrorMessage(err?.message || 'Gagal menyimpan catatan utang/piutang.')
@@ -517,52 +571,227 @@ export default function PlanningTab({
   }
 
   const openSettleModal = (debt) => {
+    const remaining = Math.max(
+      0,
+      (Number(debt.amount) || 0) - (Number(debt.paid_amount) || 0),
+    )
+    const defaultPayWallet =
+      wallets.find((w) => w.id !== debt.source_wallet_id)?.id ||
+      wallets[0]?.id ||
+      ''
     setSettlingDebt(debt)
-    setSettleWalletId(wallets[0]?.id ?? '')
+    setSettleWalletId(defaultPayWallet)
+    setSettleAmount(String(remaining || debt.amount || ''))
+    setSettleAdminFee('0')
+    setSettleDate(getTodayDateString())
+    setSettleAutoRecord(wallets.length > 0)
+  }
+
+  const resolveCategoryAndSub = async (type, parentKeyword, subKeyword, fallbackName) => {
+    const { data: allCats } = await supabase
+      .from('categories')
+      .select('id, name, type, parent_id')
+      .eq('type', type)
+    const list = allCats || []
+    const parents = list.filter((c) => !c.parent_id)
+    const matchedParent =
+      parents.find((c) =>
+        c.name.toLowerCase().includes(parentKeyword.toLowerCase()),
+      ) || parents[0]
+
+    let categoryId = matchedParent?.id || null
+    let subcategoryId = null
+
+    if (categoryId && subKeyword) {
+      const matchedSub = list.find(
+        (c) =>
+          c.parent_id === categoryId &&
+          c.name.toLowerCase().includes(subKeyword.toLowerCase()),
+      )
+      subcategoryId = matchedSub?.id || null
+    }
+
+    if (!categoryId) {
+      categoryId = await ensureCategoryId(fallbackName, type)
+    }
+
+    return { categoryId, subcategoryId }
   }
 
   const handleConfirmSettleDebt = async (e) => {
     e.preventDefault()
     if (!supabase || !userId || !settlingDebt || isSettlingDebt) return
 
+    const payAmount = Number(settleAmount) || 0
+    const adminFee = Number(settleAdminFee) || 0
+    const payDate = settleDate || getTodayDateString()
+
+    if (payAmount <= 0) {
+      setErrorMessage('Nominal pembayaran harus lebih dari 0.')
+      return
+    }
+    if (settleAutoRecord && !settleWalletId) {
+      setErrorMessage('Pilih dompet pembayaran terlebih dahulu.')
+      return
+    }
+    if (
+      settleAutoRecord &&
+      settlingDebt.source_wallet_id &&
+      settleWalletId === settlingDebt.source_wallet_id
+    ) {
+      setErrorMessage(
+        'Dompet pembayaran harus berbeda dari dompet sumber utang.',
+      )
+      return
+    }
+
     setIsSettlingDebt(true)
     setErrorMessage('')
     try {
       const isPiutang = settlingDebt.type === 'piutang'
-      const txType = isPiutang ? 'income' : 'expense'
-      const catName = isPiutang ? 'Pelunasan Piutang' : 'Pelunasan Utang'
+      let mainTxId = null
+      let adminTxId = null
 
-      if (settleWalletId) {
-        const categoryId = await ensureCategoryId(catName, txType)
-        const { error: txErr } = await supabase.from('transactions').insert({
+      if (settleAutoRecord && settleWalletId) {
+        if (isPiutang) {
+          const { categoryId, subcategoryId } = await resolveCategoryAndSub(
+            'income',
+            'patungan',
+            'reimburse',
+            'Pelunasan Piutang',
+          )
+          const { data: txData, error: txErr } = await supabase
+            .from('transactions')
+            .insert({
+              user_id: userId,
+              wallet_id: settleWalletId,
+              category_id: categoryId,
+              subcategory_id: subcategoryId,
+              type: 'income',
+              amount: payAmount,
+              transaction_date: payDate,
+              description: `Pelunasan Piutang - ${settlingDebt.person_name}${settlingDebt.description ? ` (${settlingDebt.description})` : ''}`,
+              ...getWorkspaceFields(activeWorkspace, true),
+            })
+            .select('id')
+            .single()
+          if (txErr) throw txErr
+          mainTxId = txData?.id || null
+        } else if (settlingDebt.source_wallet_id) {
+          // Utang ke dompet sendiri (misal Tabungan Bersama) -> Transfer kembali
+          const { data: txData, error: txErr } = await supabase
+            .from('transactions')
+            .insert({
+              user_id: userId,
+              wallet_id: settleWalletId,
+              category_id: null,
+              type: 'transfer',
+              amount: payAmount,
+              transaction_date: payDate,
+              description: encodeTransferDescription(
+                settlingDebt.source_wallet_id,
+                `Bayar Utang: ${settlingDebt.person_name}`,
+              ),
+              ...getWorkspaceFields(activeWorkspace, true),
+            })
+            .select('id')
+            .single()
+          if (txErr) throw txErr
+          mainTxId = txData?.id || null
+        } else {
+          // Utang pihak luar / SPayLater -> Expense Keuangan & Lainnya -> Cicilan & Utang
+          const { categoryId, subcategoryId } = await resolveCategoryAndSub(
+            'expense',
+            'keuangan',
+            'cicilan',
+            'Cicilan & Utang',
+          )
+          const { data: txData, error: txErr } = await supabase
+            .from('transactions')
+            .insert({
+              user_id: userId,
+              wallet_id: settleWalletId,
+              category_id: categoryId,
+              subcategory_id: subcategoryId,
+              type: 'expense',
+              amount: payAmount,
+              transaction_date: payDate,
+              description: `Bayar Utang/Tagihan: ${settlingDebt.person_name}`,
+              ...getWorkspaceFields(activeWorkspace, true),
+            })
+            .select('id')
+            .single()
+          if (txErr) throw txErr
+          mainTxId = txData?.id || null
+        }
+
+        // Biaya Admin / Bunga terpisah jika > 0
+        if (adminFee > 0) {
+          const { categoryId, subcategoryId } = await resolveCategoryAndSub(
+            'expense',
+            'keuangan',
+            'admin',
+            'Admin & Pajak',
+          )
+          const { data: adminTx, error: adminErr } = await supabase
+            .from('transactions')
+            .insert({
+              user_id: userId,
+              wallet_id: settleWalletId,
+              category_id: categoryId,
+              subcategory_id: subcategoryId,
+              type: 'expense',
+              amount: adminFee,
+              transaction_date: payDate,
+              description: `Admin/Bunga: ${settlingDebt.person_name}`,
+              ...getWorkspaceFields(activeWorkspace, true),
+            })
+            .select('id')
+            .single()
+          if (adminErr) throw adminErr
+          adminTxId = adminTx?.id || null
+        }
+
+        // Simpan riwayat cicilan ke debt_payments (opsional/best-effort)
+        await supabase.from('debt_payments').insert({
+          debt_id: settlingDebt.id,
           user_id: userId,
           wallet_id: settleWalletId,
-          category_id: categoryId,
-          type: txType,
-          amount: Number(settlingDebt.amount) || 0,
-          transaction_date: getTodayDateString(),
-          description: `${catName} - ${settlingDebt.person_name}${settlingDebt.description ? ` (${settlingDebt.description})` : ''}`,
+          amount: payAmount,
+          admin_fee: adminFee,
+          payment_date: payDate,
+          transaction_id: mainTxId,
+          admin_transaction_id: adminTxId,
+          ...getWorkspaceFields(activeWorkspace),
         })
-        if (txErr) throw txErr
+
         onFinanceChanged?.()
       }
+
+      const prevPaid = Number(settlingDebt.paid_amount) || 0
+      const totalAmt = Number(settlingDebt.amount) || 0
+      const nextPaid = prevPaid + payAmount
+      const isNowFullyPaid = nextPaid >= totalAmt
 
       const { error: updateErr } = await supabase
         .from('debts')
         .update({
-          status: 'paid',
-          paid_at: new Date().toISOString(),
+          paid_amount: nextPaid,
+          status: isNowFullyPaid ? 'paid' : 'unpaid',
+          paid_at: isNowFullyPaid ? new Date().toISOString() : null,
         })
         .eq('id', settlingDebt.id)
       if (updateErr) throw updateErr
 
       setSettlingDebt(null)
       showToast(
-        `${isPiutang ? 'Piutang' : 'Utang'} ${settlingDebt.person_name} ditandai lunas.`,
+        isNowFullyPaid
+          ? `${isPiutang ? 'Piutang' : 'Utang'} ${settlingDebt.person_name} lunas & saldo diperbarui!`
+          : `Cicilan ${formatRupiah(payAmount)} untuk ${settlingDebt.person_name} berhasil dicatat!`,
       )
       await fetchPlanningData()
     } catch (err) {
-      setErrorMessage(err?.message || 'Gagal menandai lunas.')
+      setErrorMessage(err?.message || 'Gagal memproses pembayaran utang.')
     } finally {
       setIsSettlingDebt(false)
     }
@@ -578,8 +807,12 @@ export default function PlanningTab({
         paidCount += 1
       } else {
         unpaidCount += 1
-        if (d.type === 'piutang') totalPiutang += Number(d.amount) || 0
-        else totalHutang += Number(d.amount) || 0
+        const remaining = Math.max(
+          0,
+          (Number(d.amount) || 0) - (Number(d.paid_amount) || 0),
+        )
+        if (d.type === 'piutang') totalPiutang += remaining
+        else totalHutang += remaining
       }
     })
     return { totalHutang, totalPiutang, unpaidCount, paidCount }
@@ -1085,34 +1318,50 @@ export default function PlanningTab({
               {filteredDebts.map((debt) => {
                 const isPiutang = debt.type === 'piutang'
                 const isPaid = debt.status === 'paid'
+                const totalAmt = Number(debt.amount) || 0
+                const paidAmt = Number(debt.paid_amount) || 0
+                const remainingAmt = Math.max(0, totalAmt - paidAmt)
+                const paidPct =
+                  totalAmt > 0
+                    ? Math.min(100, Math.round((paidAmt / totalAmt) * 100))
+                    : 0
+                const sourceWallet = debt.source_wallet_id
+                  ? wallets.find((w) => w.id === debt.source_wallet_id)
+                  : null
+
                 return (
                   <div
                     key={debt.id}
-                    className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-2xs"
+                    className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-2xs dark:border-slate-800/80 dark:bg-slate-900/90"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span
                             className={`rounded-full px-2 py-0.5 text-[10px] font-semibold uppercase ${
                               isPiutang
-                                ? 'bg-emerald-100 text-emerald-700'
-                                : 'bg-rose-100 text-rose-700'
+                                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                                : 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
                             }`}
                           >
                             {isPiutang ? 'Piutang' : 'Utang'}
                           </span>
+                          {sourceWallet && (
+                            <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-semibold text-sky-700 dark:bg-sky-500/20 dark:text-sky-300">
+                              Dari: {sourceWallet.name}
+                            </span>
+                          )}
                           {isPaid && (
-                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                               Lunas
                             </span>
                           )}
                         </div>
-                        <h3 className="mt-1.5 truncate text-sm font-bold text-slate-900">
+                        <h3 className="mt-1.5 truncate text-sm font-bold text-slate-900 dark:text-white">
                           {debt.person_name}
                         </h3>
                         {debt.description && (
-                          <p className="mt-0.5 text-xs text-slate-500">
+                          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                             {debt.description}
                           </p>
                         )}
@@ -1122,20 +1371,45 @@ export default function PlanningTab({
                         type="button"
                         onClick={() => handleDeleteDebt(debt.id)}
                         aria-label={`Hapus catatan ${debt.person_name}`}
-                        className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                        className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15 dark:hover:text-rose-400"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     </div>
 
+                    {/* Progress Cicilan jika sudah dibayar sebagian */}
+                    {paidAmt > 0 && !isPaid && (
+                      <div className="mt-2.5">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-medium text-slate-500 dark:text-slate-400">
+                            Terbayar {displayMoney(paidAmt)} /{' '}
+                            {displayMoney(totalAmt)}
+                          </span>
+                          <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                            {paidPct}%
+                          </span>
+                        </div>
+                        <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+                          <div
+                            className="h-full rounded-full bg-emerald-500 transition-all"
+                            style={{ width: `${paidPct}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
                     <div className="mt-3 flex items-center justify-between gap-2">
                       <div>
                         <p
                           className={`text-base font-bold ${
-                            isPiutang ? 'text-emerald-600' : 'text-rose-600'
+                            isPiutang
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-rose-600 dark:text-rose-400'
                           }`}
                         >
-                          {displayMoney(debt.amount)}
+                          {isPaid
+                            ? displayMoney(totalAmt)
+                            : displayMoney(remainingAmt)}
                         </p>
                         {debt.due_date && (
                           <p className="text-[11px] text-slate-400">
@@ -1148,10 +1422,10 @@ export default function PlanningTab({
                         <button
                           type="button"
                           onClick={() => openSettleModal(debt)}
-                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 transition hover:border-slate-900 hover:bg-slate-900 hover:text-white"
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 transition hover:border-slate-900 hover:bg-slate-900 hover:text-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:border-emerald-500 dark:hover:bg-emerald-600 dark:hover:text-white"
                         >
                           <CheckCircle2 className="h-3.5 w-3.5" />
-                          <span>Tandai Lunas</span>
+                          <span>Bayar / Cicil</span>
                         </button>
                       )}
                     </div>
@@ -1844,22 +2118,99 @@ export default function PlanningTab({
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
                   Keterangan (Opsional)
                 </label>
                 <input
                   type="text"
                   value={debtDescription}
                   onChange={(e) => setDebtDescription(e.target.value)}
-                  placeholder="Contoh: Talangan makan bersama"
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                  placeholder="Contoh: Pinjam darurat / Tagihan SPayLater"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                 />
               </div>
+
+              {/* Opsi Sumber Dana dari Dompet Sendiri (khusus Utang) */}
+              {debtType === 'hutang' && wallets.length > 0 && (
+                <div className="space-y-2.5 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-700/80 dark:bg-slate-800/60">
+                  <label className="flex cursor-pointer items-start gap-2.5 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={debtFromInternalWallet}
+                      onChange={(e) =>
+                        setDebtFromInternalWallet(e.target.checked)
+                      }
+                      className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-emerald-600"
+                    />
+                    <span className="font-semibold text-slate-800 dark:text-slate-200">
+                      Sumber dana dari dompet sendiri (misal: Tabungan Bersama)
+                    </span>
+                  </label>
+
+                  {debtFromInternalWallet && (
+                    <div className="space-y-2.5 pt-1">
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                            Dompet Sumber
+                          </label>
+                          <select
+                            required
+                            value={debtSourceWalletId}
+                            onChange={(e) =>
+                              setDebtSourceWalletId(e.target.value)
+                            }
+                            className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900 outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                          >
+                            {wallets.map((w) => (
+                              <option key={w.id} value={w.id}>
+                                {w.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                            Dompet Penerima
+                          </label>
+                          <select
+                            required={debtAutoTransfer}
+                            value={debtDestWalletId}
+                            onChange={(e) =>
+                              setDebtDestWalletId(e.target.value)
+                            }
+                            className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900 outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                          >
+                            {wallets.map((w) => (
+                              <option key={w.id} value={w.id}>
+                                {w.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      <label className="flex cursor-pointer items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                        <input
+                          type="checkbox"
+                          checked={debtAutoTransfer}
+                          onChange={(e) =>
+                            setDebtAutoTransfer(e.target.checked)
+                          }
+                          className="h-3.5 w-3.5 rounded border-slate-300 accent-emerald-600"
+                        />
+                        <span>Otomatis catat Transfer saldo sekarang</span>
+                      </label>
+                    </div>
+                  )}
+                </div>
+              )}
 
               <button
                 type="submit"
                 disabled={isSavingDebt}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 py-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 py-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60 dark:bg-emerald-600 dark:hover:bg-emerald-500"
               >
                 {isSavingDebt ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -1872,28 +2223,36 @@ export default function PlanningTab({
         </div>
       )}
 
-      {/* ==================== MODAL KONFIRMASI LUNAS ==================== */}
+      {/* ==================== MODAL BAYAR / CICIL UTANG & PIUTANG ==================== */}
       {settlingDebt && (
         <div
           className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 backdrop-blur-xs sm:items-center sm:p-4"
           role="dialog"
           aria-modal="true"
         >
-          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl border border-slate-200 bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
               <div>
-                <h3 className="text-base font-bold text-slate-900">
-                  Konfirmasi Pelunasan
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  {settlingDebt.type === 'piutang'
+                    ? 'Terima Pembayaran Piutang'
+                    : 'Bayar / Cicil Utang'}
                 </h3>
-                <p className="text-xs text-slate-500">
-                  {settlingDebt.type === 'piutang' ? 'Piutang' : 'Utang'} —{' '}
-                  {settlingDebt.person_name} ({formatRupiah(settlingDebt.amount)})
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {settlingDebt.person_name} • Sisa:{' '}
+                  {formatRupiah(
+                    Math.max(
+                      0,
+                      (Number(settlingDebt.amount) || 0) -
+                        (Number(settlingDebt.paid_amount) || 0),
+                    ),
+                  )}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setSettlingDebt(null)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -1903,25 +2262,86 @@ export default function PlanningTab({
               onSubmit={handleConfirmSettleDebt}
               className="mt-4 space-y-3.5"
             >
-              <p className="text-xs leading-relaxed text-slate-600">
-                Pelunasan ini akan otomatis dicatat ke Keuangan sebagai{' '}
-                <span className="font-semibold text-slate-900">
-                  {settlingDebt.type === 'piutang'
-                    ? 'Pemasukan'
-                    : 'Pengeluaran'}
-                </span>{' '}
-                dan memperbarui saldo dompet yang dipilih.
-              </p>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Nominal Bayar (Rp)
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  required
+                  value={formatNumberInput(settleAmount)}
+                  onChange={(e) =>
+                    setSettleAmount(e.target.value.replace(/\D/g, ''))
+                  }
+                  placeholder="Contoh: 100.000"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+                {Number(settleAmount) > 0 && (
+                  <p className="mt-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                    Terbaca: {terbilangRupiah(Number(settleAmount))}
+                  </p>
+                )}
+              </div>
 
-              {wallets.length > 0 && (
+              <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-600">
-                    Pilih Dompet
+                  <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    Biaya Admin / Bunga (Rp)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={formatNumberInput(settleAdminFee)}
+                    onChange={(e) =>
+                      setSettleAdminFee(e.target.value.replace(/\D/g, '') || '0')
+                    }
+                    placeholder="0"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-semibold text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    Tanggal Bayar
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={settleDate}
+                    onChange={(e) => setSettleDate(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-emerald-200/80 bg-emerald-50/60 p-3 text-xs dark:border-emerald-500/30 dark:bg-emerald-500/10">
+                <input
+                  type="checkbox"
+                  checked={settleAutoRecord}
+                  onChange={(e) => setSettleAutoRecord(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-emerald-600"
+                />
+                <span className="font-medium text-slate-800 dark:text-emerald-200">
+                  {settlingDebt.type === 'piutang'
+                    ? 'Otomatis catat transaksi Pemasukan & tambah saldo dompet'
+                    : settlingDebt.source_wallet_id
+                      ? 'Otomatis catat Transfer kembali ke dompet sumber'
+                      : 'Otomatis catat transaksi & kurangi saldo dompet'}
+                </span>
+              </label>
+
+              {settleAutoRecord && wallets.length > 0 && (
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    {settlingDebt.type === 'piutang'
+                      ? 'Dompet Penerima'
+                      : 'Dompet Pembayaran'}
                   </label>
                   <select
+                    required
                     value={settleWalletId}
                     onChange={(e) => setSettleWalletId(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                   >
                     {wallets.map((w) => (
                       <option key={w.id} value={w.id}>
@@ -1935,12 +2355,12 @@ export default function PlanningTab({
               <button
                 type="submit"
                 disabled={isSettlingDebt}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 py-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 py-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60 dark:bg-emerald-600 dark:hover:bg-emerald-500"
               >
                 {isSettlingDebt ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
                 ) : (
-                  <span>Konfirmasi Lunas</span>
+                  <span>Konfirmasi Pembayaran</span>
                 )}
               </button>
             </form>
