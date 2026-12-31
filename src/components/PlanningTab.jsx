@@ -34,6 +34,7 @@ import {
   useWorkspace,
 } from '../context/WorkspaceContext'
 import { supabase } from '../lib/supabase'
+import AddExpenseToEventModal from './AddExpenseToEventModal'
 import CalculatorSection from './CalculatorSection'
 import NetWorthSection from './NetWorthSection'
 import ShareEventModal from './ShareEventModal'
@@ -174,6 +175,7 @@ export default function PlanningTab({
   // Settle / Bayar Cicilan Debt modal
   const [settlingDebt, setSettlingDebt] = useState(null)
   const [sharingEventId, setSharingEventId] = useState(null)
+  const [addingExpenseEventId, setAddingExpenseEventId] = useState(null)
   const [expandedEventGroups, setExpandedEventGroups] = useState(() => new Set())
   const [creatingLinkGroupKey, setCreatingLinkGroupKey] = useState(null)
   const [eventGroupPendingDelete, setEventGroupPendingDelete] = useState(null)
@@ -2182,6 +2184,19 @@ export default function PlanningTab({
                               </span>
                             </button>
 
+                            {group.sharedEventId && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setAddingExpenseEventId(group.sharedEventId)
+                                }
+                                className="inline-flex items-center gap-1 rounded-xl border border-emerald-200 bg-white px-3 py-2 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-50 dark:border-emerald-500/30 dark:bg-slate-900 dark:text-emerald-300 dark:hover:bg-emerald-500/15"
+                              >
+                                <Plus className="h-3.5 w-3.5" />
+                                <span>Tambah Belanja</span>
+                              </button>
+                            )}
+
                             <button
                               type="button"
                               onClick={() => setEventGroupPendingDelete(group)}
@@ -3358,6 +3373,19 @@ export default function PlanningTab({
         isOpen={Boolean(sharingEventId)}
         onClose={() => setSharingEventId(null)}
         sharedEventId={sharingEventId}
+      />
+
+      {/* Modal Tambah Belanja Susulan ke Patungan Acara */}
+      <AddExpenseToEventModal
+        isOpen={Boolean(addingExpenseEventId)}
+        onClose={() => setAddingExpenseEventId(null)}
+        sharedEventId={addingExpenseEventId}
+        userId={userId}
+        activeWorkspace={activeWorkspace}
+        onAdded={async (msg) => {
+          showToast(msg)
+          await fetchPlanningData()
+        }}
       />
 
       {/* Modal Konfirmasi Hapus Grup Patungan Acara Sekaligus */}

@@ -10,6 +10,7 @@ import {
   applyWorkspaceScope,
   getWorkspaceFields,
 } from '../context/WorkspaceContext'
+import { appendExpensesToSharedEvent } from '../lib/sharedEvents'
 
 const isContactPickerSupported =
   typeof navigator !== 'undefined' &&
@@ -96,6 +97,9 @@ export default function ConvertToDebtModal({
   const [description, setDescription] = useState('')
 
   // Tab B: Bagi Rata (Patungan Event)
+  const [splitMode, setSplitMode] = useState('new') // 'new' | 'existing'
+  const [existingEvents, setExistingEvents] = useState([])
+  const [selectedExistingEventId, setSelectedExistingEventId] = useState('')
   const [eventName, setEventName] = useState('')
   const [paymentInfo, setPaymentInfo] = useState('')
   const [totalPeopleInput, setTotalPeopleInput] = useState('2')
@@ -121,6 +125,7 @@ export default function ConvertToDebtModal({
     if (!isOpen) return
     setErrorMessage('')
     setActiveTab('single')
+    setSplitMode('new')
     setDebtType('piutang')
     setPersonName('')
     setAmountInput(String(Math.round(totalSelectedAmount)))
@@ -132,11 +137,12 @@ export default function ConvertToDebtModal({
       selectedTransactions.find((t) => t.event_tag)?.event_tag ||
       ''
     setEventName(inferredTag)
+    setPaymentInfo('')
     setTotalPeopleInput('2')
     setIncludeSelf(true)
     setMemberNames([''])
 
-    // Ambil saran nama orang dari catatan debts sebelumnya
+    // Ambil saran nama orang dari catatan debts sebelumnya & daftar shared_events aktif
     if (supabase && userId) {
       applyWorkspaceScope(
         supabase.from('debts').select('person_name'),
@@ -151,6 +157,30 @@ export default function ConvertToDebtModal({
           ),
         ).sort()
         setSavedContacts(unique.slice(0, 10))
+      })
+
+      applyWorkspaceScope(
+        supabase
+          .from('shared_events')
+          .select('*')
+          .order('created_at', { ascending: false }),
+        userId,
+        activeWorkspace,
+      ).then(({ data }) => {
+        const list = data || []
+        setExistingEvents(list)
+        if (list.length > 0) {
+          const matchedByTag = inferredTag
+            ? list.find((ev) =>
+                (ev.title || '')
+                  .toLowerCase()
+                  .includes(inferredTag.toLowerCase()),
+              )
+            : null
+          setSelectedExistingEventId(matchedByTag?.id || list[0].id)
+        } else {
+          setSelectedExistingEventId('')
+        }
       })
     }
   }, [
@@ -359,6 +389,47 @@ export default function ConvertToDebtModal({
     }
   }
 
+  const selectedExistingEvent = existingEvents.find(
+    (ev) => ev.id === selectedExistingEventId,
+  )
+
+  const handleSubmitMergeExisting = async (e) => {
+    e.preventDefault()
+    if (!supabase || !userId || isSaving) return
+    if (!selectedExistingEvent) {
+      setErrorMessage('Pilih acara patungan tujuan terlebih dahulu.')
+      return
+    }
+    if (totalSelectedAmount <= 0) {
+      setErrorMessage('Total nominal tambahan harus lebih dari 0.')
+      return
+    }
+
+    setIsSaving(true)
+    setErrorMessage('')
+    try {
+      const newItems = flattenSelectedItems(selectedTransactions, categoryMap)
+      const { newPerPerson } = await appendExpensesToSharedEvent({
+        supabase,
+        sharedEvent: selectedExistingEvent,
+        newItems,
+        addedAmount: totalSelectedAmount,
+        sourceTxIds: selectedTransactions.map((t) => t.id),
+      })
+      onConverted?.(
+        `Belanja tambahan berhasil dimasukkan ke ${selectedExistingEvent.title}. Jatah baru: ${formatRupiah(newPerPerson)}/orang`,
+        selectedExistingEvent.id,
+      )
+      onClose()
+    } catch (err) {
+      setErrorMessage(
+        err?.message || 'Gagal menambahkan belanja ke patungan acara.',
+      )
+    } finally {
+      setIsSaving(false)
+    }
+  }
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 backdrop-blur-xs sm:items-center sm:p-4"
@@ -546,7 +617,122 @@ export default function ConvertToDebtModal({
             </button>
           </form>
         ) : (
-          <form onSubmit={handleSubmitSplit} className="mt-4 space-y-3.5">
+          <div className="mt-4 space-y-3.5">
+            {existingEvents.length > 0 && (
+              <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-slate-200 bg-slate-50 p-1 dark:border-slate-700 dark:bg-slate-800/80">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSplitMode('new')
+                    setErrorMessage('')
+                  }}
+                  className={`rounded-lg py-1.5 text-[11px] font-semibold transition ${
+                    splitMode === 'new'
+                      ? 'bg-white text-slate-900 shadow-2xs dark:bg-slate-700 dark:text-white'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  Buat Patungan Baru
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSplitMode('existing')
+                    setErrorMessage('')
+                  }}
+                  className={`rounded-lg py-1.5 text-[11px] font-semibold transition ${
+                    splitMode === 'existing'
+                      ? 'bg-emerald-600 text-white shadow-2xs'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  Gabung ke Patungan Ada
+                </button>
+              </div>
+            )}
+
+            {splitMode === 'existing' && existingEvents.length > 0 ? (
+              <form
+                onSubmit={handleSubmitMergeExisting}
+                className="space-y-3.5"
+              >
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    Pilih Patungan Acara Tujuan
+                  </label>
+                  <select
+                    required
+                    value={selectedExistingEventId}
+                    onChange={(e) =>
+                      setSelectedExistingEventId(e.target.value)
+                    }
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  >
+                    {existingEvents.map((ev) => (
+                      <option key={ev.id} value={ev.id}>
+                        {ev.title} ({ev.people_count} org •{' '}
+                        {formatRupiah(ev.total_amount)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {selectedExistingEvent && (() => {
+                  const oldTotal =
+                    Number(selectedExistingEvent.total_amount) || 0
+                  const oldPerPerson =
+                    Number(selectedExistingEvent.per_person_amount) || 0
+                  const ppl = Math.max(
+                    1,
+                    Number(selectedExistingEvent.people_count) || 1,
+                  )
+                  const nextTotal = oldTotal + totalSelectedAmount
+                  const nextPerPerson = Math.round(nextTotal / ppl)
+                  const diffPerPerson = nextPerPerson - oldPerPerson
+
+                  return (
+                    <div className="space-y-1.5 rounded-2xl border border-emerald-200/80 bg-emerald-50/70 p-3.5 text-xs dark:border-emerald-500/30 dark:bg-emerald-500/10">
+                      <p className="font-bold text-emerald-900 dark:text-emerald-200">
+                        Pratinjau Pembaruan ({ppl} orang)
+                      </p>
+                      <p className="text-emerald-800 dark:text-emerald-200">
+                        Total: {formatRupiah(oldTotal)} +{' '}
+                        {formatRupiah(totalSelectedAmount)} ={' '}
+                        <span className="font-extrabold">
+                          {formatRupiah(nextTotal)}
+                        </span>
+                      </p>
+                      <p className="text-emerald-800 dark:text-emerald-200">
+                        Jatah: {formatRupiah(oldPerPerson)}/org →{' '}
+                        <span className="font-extrabold text-emerald-700 dark:text-emerald-300">
+                          {formatRupiah(nextPerPerson)}/org
+                        </span>{' '}
+                        <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                          (+{formatRupiah(diffPerPerson)}/org)
+                        </span>
+                      </p>
+                      <p className="pt-1 text-[11px] text-emerald-700/90 dark:text-emerald-300/90">
+                        Link publik tidak berubah & catatan pembayaran anggota
+                        yang sudah masuk tetap aman.
+                      </p>
+                    </div>
+                  )
+                })()}
+
+                <button
+                  type="submit"
+                  disabled={isSaving || !selectedExistingEvent}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-3 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-60"
+                >
+                  {isSaving ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <span>Tambahkan ke Patungan Ini</span>
+                  )}
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handleSubmitSplit} className="space-y-3.5">
             <div>
               <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
                 Nama Acara / Patungan
@@ -753,7 +939,9 @@ export default function ConvertToDebtModal({
                 <span>Buat Catatan Piutang</span>
               )}
             </button>
-          </form>
+              </form>
+            )}
+          </div>
         )}
       </div>
     </div>
