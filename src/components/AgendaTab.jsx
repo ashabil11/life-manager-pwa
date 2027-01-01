@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   AlertCircle,
   CalendarClock,
+  CalendarPlus,
   Check,
+  Download,
   Loader2,
   Plus,
   Repeat,
@@ -14,6 +16,7 @@ import {
   formatDateTime,
   getCurrentDateTimeLocalString,
 } from '../lib/format'
+import { buildGoogleCalendarUrl, downloadIcsFile } from '../lib/icsExport'
 import { supabase } from '../lib/supabase'
 import HabitTrackerSection from './HabitTrackerSection'
 
@@ -305,15 +308,44 @@ export default function AgendaTab({ userId }) {
           </button>
         </div>
 
-        <button
-          id="add-agenda-button"
-          type="button"
-          onClick={openAddModal}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800 active:scale-[0.98]"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          <span>Agenda</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={
+              agendas.filter((a) => a.status !== 'completed' && a.due_at)
+                .length === 0
+            }
+            onClick={() => {
+              const upcoming = agendas
+                .filter((a) => a.status !== 'completed' && a.due_at)
+                .map((a) => ({
+                  id: a.id,
+                  title: a.title,
+                  description: a.notes || 'Agenda My Life Manager',
+                  startDate: a.due_at,
+                  allDay: false,
+                  alarmMinutes: 60,
+                }))
+              if (upcoming.length > 0) {
+                downloadIcsFile(upcoming, 'agenda-my-life-manager.ics')
+              }
+            }}
+            className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+          >
+            <Download className="h-3.5 w-3.5 text-emerald-600" />
+            <span className="hidden sm:inline">Ekspor Semua (.ics)</span>
+            <span className="sm:hidden">.ics</span>
+          </button>
+          <button
+            id="add-agenda-button"
+            type="button"
+            onClick={openAddModal}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800 active:scale-[0.98]"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>Agenda</span>
+          </button>
+        </div>
       </div>
 
       {/* Daftar Agenda */}
@@ -380,15 +412,59 @@ export default function AgendaTab({ userId }) {
                         {agenda.title}
                       </h3>
 
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteAgenda(agenda.id)}
-                        disabled={busyId === agenda.id}
-                        aria-label={`Hapus agenda ${agenda.title}`}
-                        className="rounded-lg p-1 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {agenda.due_at && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                downloadIcsFile(
+                                  [
+                                    {
+                                      id: agenda.id,
+                                      title: agenda.title,
+                                      description:
+                                        agenda.notes || 'Agenda My Life Manager',
+                                      startDate: agenda.due_at,
+                                      allDay: false,
+                                      alarmMinutes: 60,
+                                    },
+                                  ],
+                                  `agenda-${agenda.id.slice(0, 8)}.ics`,
+                                )
+                              }
+                              title="Download .ics (Apple/Samsung/Google Calendar)"
+                              className="rounded-lg p-1 text-slate-400 transition hover:bg-emerald-50 hover:text-emerald-600"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                            </button>
+                            <a
+                              href={buildGoogleCalendarUrl({
+                                title: agenda.title,
+                                description:
+                                  agenda.notes || 'Agenda My Life Manager',
+                                startDate: agenda.due_at,
+                                allDay: false,
+                              })}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              title="Buka di Google Calendar"
+                              className="rounded-lg p-1 text-slate-400 transition hover:bg-sky-50 hover:text-sky-600"
+                            >
+                              <CalendarPlus className="h-3.5 w-3.5" />
+                            </a>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteAgenda(agenda.id)}
+                          disabled={busyId === agenda.id}
+                          aria-label={`Hapus agenda ${agenda.title}`}
+                          className="rounded-lg p-1 text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
 
                     {agenda.notes && (

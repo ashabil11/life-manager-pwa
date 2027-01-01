@@ -20,6 +20,7 @@ import {
   Wallet,
   Wrench,
   X,
+  Zap,
 } from 'lucide-react'
 import { useWorkspace } from '../context/WorkspaceContext'
 import {
@@ -43,6 +44,7 @@ import FinanceTab from './FinanceTab'
 import HomeTab from './HomeTab'
 import PinLockScreen from './PinLockScreen'
 import PlanningTab from './PlanningTab'
+import QuickAddAiModal from './QuickAddAiModal'
 import SecurityDataModal from './SecurityDataModal'
 import ServiceTab from './ServiceTab'
 import TransactionModal from './TransactionModal'
@@ -77,6 +79,21 @@ export default function DashboardLayout({
   const [undoToast, setUndoToast] = useState(null) // { id, amount, type }
   const [isUndoingTx, setIsUndoingTx] = useState(false)
   const [hideFab, setHideFab] = useState(false)
+  const [isQuickAddAiOpen, setIsQuickAddAiOpen] = useState(false)
+
+  // Tangani PWA App Shortcuts (?action=quick-add | ?action=scan-receipt)
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const params = new URLSearchParams(window.location.search)
+    const action = params.get('action')
+    if (action === 'quick-add') {
+      setIsQuickAddAiOpen(true)
+      window.history.replaceState({}, '', window.location.pathname)
+    } else if (action === 'scan-receipt') {
+      setIsQuickAddOpen(true)
+      window.history.replaceState({}, '', window.location.pathname)
+    }
+  }, [])
 
   useEffect(() => {
     if (!undoToast) return undefined
@@ -917,19 +934,40 @@ export default function DashboardLayout({
           </div>
         )}
 
-        {/* Floating Action Button (+) Quick Add Transaksi */}
+        {/* Floating Action Buttons: Quick-Add AI & Catat Transaksi (+) */}
         {!(activeTab === 'keuangan' && hideFab) && (
-          <button
-            id="fab-quick-add"
-            type="button"
-            onClick={() => setIsQuickAddOpen(true)}
-            aria-label="Catat Transaksi Cepat"
-            title="Catat Transaksi Cepat"
-            className="fixed right-4 bottom-20 z-30 flex h-13 w-13 items-center justify-center rounded-full bg-slate-900 text-white shadow-lg transition hover:bg-slate-800 active:scale-95 md:right-8 md:bottom-8 dark:bg-emerald-600 dark:hover:bg-emerald-500"
-          >
-            <Plus className="h-6 w-6" strokeWidth={2.5} />
-          </button>
+          <div className="fixed right-4 bottom-20 z-30 flex flex-col items-end gap-2.5 md:right-8 md:bottom-8">
+            <button
+              id="fab-quick-add-ai"
+              type="button"
+              onClick={() => setIsQuickAddAiOpen(true)}
+              aria-label="Catat Cepat dengan AI (Teks / Suara)"
+              title="Catat Cepat dengan AI (Teks / Suara)"
+              className="flex h-11 w-11 items-center justify-center rounded-full bg-indigo-600 text-white shadow-lg transition hover:bg-indigo-500 active:scale-95"
+            >
+              <Zap className="h-5 w-5" />
+            </button>
+            <button
+              id="fab-quick-add"
+              type="button"
+              onClick={() => setIsQuickAddOpen(true)}
+              aria-label="Catat Transaksi Cepat"
+              title="Catat Transaksi Cepat"
+              className="flex h-13 w-13 items-center justify-center rounded-full bg-slate-900 text-white shadow-lg transition hover:bg-slate-800 active:scale-95 dark:bg-emerald-600 dark:hover:bg-emerald-500"
+            >
+              <Plus className="h-6 w-6" strokeWidth={2.5} />
+            </button>
+          </div>
         )}
+
+        {/* Global Quick-Add AI Modal (Teks / Suara) */}
+        <QuickAddAiModal
+          isOpen={isQuickAddAiOpen}
+          onClose={() => setIsQuickAddAiOpen(false)}
+          userId={userId}
+          onSaved={() => setFinanceRefreshKey((k) => k + 1)}
+          onTransactionCreated={handleTransactionCreated}
+        />
 
         {/* Global Quick Add Transaction Modal */}
         <TransactionModal

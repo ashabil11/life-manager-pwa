@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   AlertCircle,
   Calendar,
+  CalendarPlus,
   CheckCircle2,
+  Download,
   Gauge,
   History,
   Loader2,
@@ -18,6 +20,7 @@ import {
   getDaysRemaining,
   getTodayDateString,
 } from '../lib/format'
+import { buildGoogleCalendarUrl, downloadIcsFile } from '../lib/icsExport'
 import { supabase } from '../lib/supabase'
 
 export default function ServiceTab({ userId }) {
@@ -318,15 +321,42 @@ export default function ServiceTab({ userId }) {
               {schedules.length} jadwal aktif
             </p>
           </div>
-          <button
-            id="add-service-schedule-button"
-            type="button"
-            onClick={openAddScheduleModal}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800 active:scale-[0.98]"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>Jadwal</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={
+                schedules.filter((s) => s.next_service_date).length === 0
+              }
+              onClick={() => {
+                const upcoming = schedules
+                  .filter((s) => s.next_service_date)
+                  .map((s) => ({
+                    id: s.id,
+                    title: `Servis ${s.vehicle_name}: ${s.service_type}`,
+                    description: `Jadwal perawatan ${s.vehicle_name} — ${s.service_type}`,
+                    startDate: s.next_service_date,
+                    allDay: true,
+                  }))
+                if (upcoming.length > 0) {
+                  downloadIcsFile(upcoming, 'jadwal-servis-my-life-manager.ics')
+                }
+              }}
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            >
+              <Download className="h-3.5 w-3.5 text-emerald-600" />
+              <span className="hidden sm:inline">Ekspor Semua (.ics)</span>
+              <span className="sm:hidden">.ics</span>
+            </button>
+            <button
+              id="add-service-schedule-button"
+              type="button"
+              onClick={openAddScheduleModal}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800 active:scale-[0.98]"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Jadwal</span>
+            </button>
+          </div>
         </div>
 
         {schedules.length === 0 ? (
@@ -383,12 +413,51 @@ export default function ServiceTab({ userId }) {
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1">
                       <span
                         className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${badgeClass}`}
                       >
                         {badgeText}
                       </span>
+                      {schedule.next_service_date && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              downloadIcsFile(
+                                [
+                                  {
+                                    id: schedule.id,
+                                    title: `Servis ${schedule.vehicle_name}: ${schedule.service_type}`,
+                                    description: `Jadwal perawatan ${schedule.vehicle_name} — ${schedule.service_type}`,
+                                    startDate: schedule.next_service_date,
+                                    allDay: true,
+                                  },
+                                ],
+                                `servis-${schedule.id.slice(0, 8)}.ics`,
+                              )
+                            }
+                            title="Download .ics (Apple/Samsung/Google Calendar)"
+                            className="rounded-lg p-1 text-slate-400 transition hover:bg-emerald-50 hover:text-emerald-600"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                          </button>
+                          <a
+                            href={buildGoogleCalendarUrl({
+                              title: `Servis ${schedule.vehicle_name}: ${schedule.service_type}`,
+                              description: `Jadwal perawatan ${schedule.vehicle_name} — ${schedule.service_type}`,
+                              startDate: schedule.next_service_date,
+                              allDay: true,
+                            })}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="Buka di Google Calendar"
+                            className="rounded-lg p-1 text-slate-400 transition hover:bg-sky-50 hover:text-sky-600"
+                          >
+                            <CalendarPlus className="h-3.5 w-3.5" />
+                          </a>
+                        </>
+                      )}
                       <button
                         type="button"
                         onClick={() => handleDeleteSchedule(schedule.id)}

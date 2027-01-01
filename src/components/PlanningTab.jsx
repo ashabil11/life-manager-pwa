@@ -39,6 +39,7 @@ import CalculatorSection from './CalculatorSection'
 import NetWorthSection from './NetWorthSection'
 import ShareEventModal from './ShareEventModal'
 import SharedSubscriptionsSection from './SharedSubscriptionsSection'
+import SplitBillItemModal from './SplitBillItemModal'
 
 const SUB_TABS = [
   { id: 'anggaran', label: 'Anggaran', icon: Target },
@@ -176,6 +177,7 @@ export default function PlanningTab({
   const [settlingDebt, setSettlingDebt] = useState(null)
   const [sharingEventId, setSharingEventId] = useState(null)
   const [addingExpenseEventId, setAddingExpenseEventId] = useState(null)
+  const [isSplitBillModalOpen, setIsSplitBillModalOpen] = useState(false)
   const [coveringEventGroup, setCoveringEventGroup] = useState(null)
   const [coverPayerDebtId, setCoverPayerDebtId] = useState('')
   const [coverCustomPayer, setCoverCustomPayer] = useState('')
@@ -2096,15 +2098,25 @@ export default function PlanningTab({
               </button>
             </div>
 
-            <button
-              id="add-debt-button"
-              type="button"
-              onClick={openAddDebtModal}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>Catat</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setIsSplitBillModalOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300"
+              >
+                <ReceiptText className="h-3.5 w-3.5" />
+                <span>Split Bill Struk</span>
+              </button>
+              <button
+                id="add-debt-button"
+                type="button"
+                onClick={openAddDebtModal}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-slate-800"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Catat</span>
+              </button>
+            </div>
           </div>
 
           {filteredDebts.length === 0 ? (
@@ -3942,6 +3954,17 @@ export default function PlanningTab({
           </div>
         </div>
       )}
+      {/* Modal Split Bill Struk (Per Item) */}
+      <SplitBillItemModal
+        isOpen={isSplitBillModalOpen}
+        onClose={() => setIsSplitBillModalOpen(false)}
+        userId={userId}
+        activeWorkspace={activeWorkspace}
+        onSaved={async (msg) => {
+          showToast(msg)
+          await fetchPlanningData()
+        }}
+      />
     </div>
   )
 }

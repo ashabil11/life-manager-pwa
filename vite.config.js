@@ -55,6 +55,22 @@ export default defineConfig({
             purpose: 'maskable',
           },
         ],
+        shortcuts: [
+          {
+            name: 'Catat Cepat (AI)',
+            short_name: 'Catat AI',
+            description: 'Catat transaksi cepat dengan teks atau suara AI',
+            url: '/?action=quick-add',
+            icons: [{ src: 'pwa-192x192.png', sizes: '192x192' }],
+          },
+          {
+            name: 'Scan Nota (AI)',
+            short_name: 'Scan Nota',
+            description: 'Foto atau upload nota belanja untuk scan otomatis AI',
+            url: '/?action=scan-receipt',
+            icons: [{ src: 'pwa-192x192.png', sizes: '192x192' }],
+          },
+        ],
       },
     }),
   ],
