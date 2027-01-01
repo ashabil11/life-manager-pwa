@@ -154,6 +154,7 @@ export default async function handler(req, res) {
       profilesRes,
       debtsRes,
       billsRes,
+      sharedSubsRes,
       agendasRes,
       servicesRes,
       habitsRes,
@@ -176,6 +177,11 @@ export default async function handler(req, res) {
         .select(
           'id, user_id, name, amount, due_day, last_paid_month, is_active',
         )
+        .in('user_id', userIds)
+        .eq('is_active', true),
+      supabase
+        .from('shared_subscriptions')
+        .select('id, user_id, name, billing_day, is_active')
         .in('user_id', userIds)
         .eq('is_active', true),
       supabase
@@ -255,6 +261,70 @@ export default async function handler(req, res) {
           tag: `bill-${b.id}`,
           url: '/',
         })
+      }
+    }
+
+    // b2) Patungan Langganan mendekati jatuh tempo (H-3, H-1, H-0), kecualikan anggota yang sudah lunas/rapel
+    const dueSharedSubs = []
+    for (const sub of sharedSubsRes.data || []) {
+      if (!isCategoryAllowed(sub.user_id, 'bills')) continue
+      const { daysUntil, targetMonth } = getDaysUntilBillingDay(
+        sub.billing_day,
+        year,
+        month,
+        day,
+      )
+      if (daysUntil === 0 || daysUntil === 1 || daysUntil === 3) {
+        dueSharedSubs.push({ sub, daysUntil, targetMonth })
+      }
+    }
+    if (dueSharedSubs.length > 0) {
+      const subIds = dueSharedSubs.map((d) => d.sub.id)
+      const targetMonths = Array.from(
+        new Set(dueSharedSubs.map((d) => d.targetMonth)),
+      )
+      const [subMembersRes, subPaymentsRes] = await Promise.all([
+        supabase
+          .from('shared_subscription_members')
+          .select('id, subscription_id, member_name, paid_until')
+          .in('subscription_id', subIds),
+        supabase
+          .from('shared_subscription_payments')
+          .select('subscription_id, member_id, billing_month, is_paid')
+          .in('subscription_id', subIds)
+          .in('billing_month', targetMonths),
+      ])
+
+      const membersBySub = new Map()
+      for (const m of subMembersRes.data || []) {
+        if (!membersBySub.has(m.subscription_id)) {
+          membersBySub.set(m.subscription_id, [])
+        }
+        membersBySub.get(m.subscription_id).push(m)
+      }
+      const paidKeySet = new Set()
+      for (const p of subPaymentsRes.data || []) {
+        if (p.is_paid) {
+          paidKeySet.add(`${p.subscription_id}:${p.member_id}:${p.billing_month}`)
+        }
+      }
+
+      for (const { sub, daysUntil, targetMonth } of dueSharedSubs) {
+        const subMembers = membersBySub.get(sub.id) || []
+        const unpaidMembers = subMembers.filter((m) => {
+          if (m.paid_until && m.paid_until >= targetMonth) return false
+          if (paidKeySet.has(`${sub.id}:${m.id}:${targetMonth}`)) return false
+          return true
+        })
+        if (unpaidMembers.length > 0) {
+          const when = daysUntil === 0 ? 'Hari Ini' : `H-${daysUntil}`
+          pushQueueItem(sub.user_id, {
+            title: `🤝 Patungan ${when}: ${sub.name}`,
+            body: `${unpaidMembers.length} anggota belum bayar untuk periode ${targetMonth} (tgl ${sub.billing_day})`,
+            tag: `shared-sub-${sub.id}-${targetMonth}`,
+            url: '/',
+          })
+        }
       }
     }
 

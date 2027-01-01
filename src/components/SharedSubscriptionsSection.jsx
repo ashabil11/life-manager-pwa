@@ -152,14 +152,50 @@ function buildPersonalMessage(
     .replaceAll('{rekening}', rekeningLabel)
 }
 
+const SHORT_MONTHS_ID = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'Mei',
+  'Jun',
+  'Jul',
+  'Agu',
+  'Sep',
+  'Okt',
+  'Nov',
+  'Des',
+]
+
+function addMonthsToYm(ymStr, offset) {
+  const [y, m] = String(ymStr || '').split('-').map(Number)
+  if (!y || !m) return ymStr
+  const d = new Date(Date.UTC(y, m - 1 + offset, 1))
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`
+}
+
+function formatYmShort(ymStr) {
+  const [y, m] = String(ymStr || '').split('-').map(Number)
+  if (!y || !m) return ymStr || ''
+  return `${SHORT_MONTHS_ID[m - 1] || m} ${y}`
+}
+
+function isMemberPaidForMonth(member, payment, targetMonth) {
+  if (payment?.is_paid) return true
+  if (member?.paid_until && targetMonth && member.paid_until >= targetMonth) {
+    return true
+  }
+  return false
+}
+
 function buildGroupRecapMessage(sub, members, paymentByMemberId, billingMonth) {
   const bulanLabel = formatMonthLabel(billingMonth)
   const paidCount = members.filter((m) =>
-    Boolean(paymentByMemberId[m.id]?.is_paid),
+    isMemberPaidForMonth(m, paymentByMemberId[m.id], billingMonth),
   ).length
   const collected = members.reduce(
     (sum, m) =>
-      Boolean(paymentByMemberId[m.id]?.is_paid)
+      isMemberPaidForMonth(m, paymentByMemberId[m.id], billingMonth)
         ? sum + Number(m.share_amount || 0)
         : sum,
     0,
@@ -175,10 +211,18 @@ function buildGroupRecapMessage(sub, members, paymentByMemberId, billingMonth) {
   ]
 
   members.forEach((m, idx) => {
-    const isPaid = Boolean(paymentByMemberId[m.id]?.is_paid)
+    const isPaid = isMemberPaidForMonth(
+      m,
+      paymentByMemberId[m.id],
+      billingMonth,
+    )
+    const rapelNote =
+      m.paid_until && m.paid_until > billingMonth
+        ? ` (Lunas s/d ${formatYmShort(m.paid_until)})`
+        : ''
     lines.push(
       `${idx + 1}. ${m.member_name} — ${formatRupiah(m.share_amount || 0)} ${
-        isPaid ? '✅ Lunas' : '⏳ Belum'
+        isPaid ? `✅ Lunas${rapelNote}` : '⏳ Belum'
       }`,
     )
   })
@@ -249,6 +293,7 @@ export default function SharedSubscriptionsSection({
   const [markPaidContext, setMarkPaidContext] = useState(null) // { sub, member, existing }
   const [markPaidWalletId, setMarkPaidWalletId] = useState('')
   const [markPaidAmount, setMarkPaidAmount] = useState('')
+  const [markPaidMonths, setMarkPaidMonths] = useState(1)
   const [markPaidDate, setMarkPaidDate] = useState(getTodayDateString)
   const [markPaidAutoRecord, setMarkPaidAutoRecord] = useState(true)
   const [isSavingMarkPaid, setIsSavingMarkPaid] = useState(false)
@@ -824,7 +869,7 @@ export default function SharedSubscriptionsSection({
   const handleTogglePaid = (sub, member) => {
     if (!supabase || togglingMemberId) return
     const existing = paymentByMemberId[member.id]
-    const currentlyPaid = Boolean(existing?.is_paid)
+    const currentlyPaid = isMemberPaidForMonth(member, existing, billingMonth)
 
     if (currentlyPaid) {
       setUncheckContext({ sub, member, payment: existing })
@@ -837,6 +882,7 @@ export default function SharedSubscriptionsSection({
       ''
     setMarkPaidContext({ sub, member, existing })
     setMarkPaidWalletId(defaultWallet)
+    setMarkPaidMonths(1)
     setMarkPaidAmount(String(member.share_amount || ''))
     setMarkPaidDate(getTodayDateString())
     setMarkPaidAutoRecord(wallets.length > 0)
@@ -847,6 +893,7 @@ export default function SharedSubscriptionsSection({
     if (!supabase || !markPaidContext || isSavingMarkPaid) return
     const { sub, member, existing } = markPaidContext
     const numericAmount = Number(markPaidAmount) || 0
+    const months = Math.max(1, Math.round(Number(markPaidMonths) || 1))
 
     if (markPaidAutoRecord) {
       if (!markPaidWalletId) {
@@ -862,6 +909,16 @@ export default function SharedSubscriptionsSection({
     setIsSavingMarkPaid(true)
     setErrorMessage('')
     try {
+      const startMonth =
+        member?.paid_until && member.paid_until >= billingMonth
+          ? addMonthsToYm(member.paid_until, 1)
+          : billingMonth
+      const endMonth = addMonthsToYm(startMonth, months - 1)
+      const periodLabel =
+        months > 1
+          ? `${formatYmShort(startMonth)} – ${formatYmShort(endMonth)}`
+          : formatYmShort(startMonth)
+
       let createdTxId = null
 
       if (markPaidAutoRecord) {
@@ -904,6 +961,11 @@ export default function SharedSubscriptionsSection({
           categoryId = newCat.id
         }
 
+        const txDesc =
+          months > 1
+            ? `Patungan ${sub.name} — ${member.member_name} (${months} bulan: ${periodLabel})`
+            : `Patungan ${sub.name} - ${member.member_name}`
+
         const { data: insertedTx, error: txErr } = await supabase
           .from('transactions')
           .insert({
@@ -914,7 +976,7 @@ export default function SharedSubscriptionsSection({
             type: 'income',
             amount: numericAmount,
             transaction_date: markPaidDate || getTodayDateString(),
-            description: `Patungan ${sub.name} - ${member.member_name}`,
+            description: txDesc,
             ...getWorkspaceFields(activeWorkspace, true),
           })
           .select('id')
@@ -929,6 +991,8 @@ export default function SharedSubscriptionsSection({
         paid_at: paidAtIso,
         wallet_id: markPaidAutoRecord ? markPaidWalletId : null,
         transaction_id: createdTxId,
+        months_paid: months,
+        covered_period: periodLabel,
       }
 
       if (existing?.id) {
@@ -949,11 +1013,21 @@ export default function SharedSubscriptionsSection({
         if (error) throw error
       }
 
+      // Update paid_until pada member agar otomatis lunas di bulan-bulan berikutnya
+      if (!member.paid_until || endMonth > member.paid_until) {
+        await supabase
+          .from('shared_subscription_members')
+          .update({ paid_until: endMonth })
+          .eq('id', member.id)
+      }
+
       setMarkPaidContext(null)
       showToast(
-        markPaidAutoRecord
-          ? `${member.member_name} ditandai lunas & saldo dompet bertambah!`
-          : `${member.member_name} ditandai lunas.`,
+        months > 1
+          ? `${member.member_name} lunas ${months} bulan (s/d ${formatYmShort(endMonth)})!`
+          : markPaidAutoRecord
+            ? `${member.member_name} ditandai lunas & saldo dompet bertambah!`
+            : `${member.member_name} ditandai lunas.`,
       )
       onFinanceChanged?.()
       await fetchData()
@@ -988,9 +1062,20 @@ export default function SharedSubscriptionsSection({
             paid_at: null,
             transaction_id: null,
             wallet_id: null,
+            months_paid: 1,
+            covered_period: null,
           })
           .eq('id', payment.id)
         if (updErr) throw updErr
+      }
+
+      // Reset paid_until jika mencakup bulan berjalan atau lebih
+      if (member?.paid_until && member.paid_until >= billingMonth) {
+        const prevMonth = addMonthsToYm(billingMonth, -1)
+        await supabase
+          .from('shared_subscription_members')
+          .update({ paid_until: prevMonth })
+          .eq('id', member.id)
       }
 
       setUncheckContext(null)
@@ -1163,7 +1248,7 @@ export default function SharedSubscriptionsSection({
           {subscriptions.map((sub) => {
             const subMembers = membersBySubId[sub.id] || []
             const paidMembers = subMembers.filter((m) =>
-              Boolean(paymentByMemberId[m.id]?.is_paid),
+              isMemberPaidForMonth(m, paymentByMemberId[m.id], billingMonth),
             )
             const unpaidCount = subMembers.length - paidMembers.length
             const collected = paidMembers.reduce(
@@ -1364,8 +1449,14 @@ export default function SharedSubscriptionsSection({
                     </p>
                   ) : (
                     subMembers.map((member) => {
-                      const isPaid = Boolean(
-                        paymentByMemberId[member.id]?.is_paid,
+                      const payment = paymentByMemberId[member.id]
+                      const isPaid = isMemberPaidForMonth(
+                        member,
+                        payment,
+                        billingMonth,
+                      )
+                      const isRapelAhead = Boolean(
+                        member.paid_until && member.paid_until > billingMonth,
                       )
                       const isToggling = togglingMemberId === member.id
                       const activeStyle = chatStyleBySubId[sub.id] || 'default'
@@ -1403,15 +1494,22 @@ export default function SharedSubscriptionsSection({
                             </button>
 
                             <div className="min-w-0">
-                              <p
-                                className={`truncate text-xs font-semibold ${
-                                  isPaid
-                                    ? 'text-emerald-800 line-through dark:text-emerald-300'
-                                    : 'text-slate-900 dark:text-white'
-                                }`}
-                              >
-                                {member.member_name}
-                              </p>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <p
+                                  className={`truncate text-xs font-semibold ${
+                                    isPaid
+                                      ? 'text-emerald-800 line-through dark:text-emerald-300'
+                                      : 'text-slate-900 dark:text-white'
+                                  }`}
+                                >
+                                  {member.member_name}
+                                </p>
+                                {isRapelAhead && (
+                                  <span className="inline-flex items-center rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+                                    Lunas s/d {formatYmShort(member.paid_until)}
+                                  </span>
+                                )}
+                              </div>
                               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                                 {displayMoney(member.share_amount)}
                                 {member.whatsapp_number
@@ -2207,6 +2305,98 @@ export default function SharedSubscriptionsSection({
                     onSubmit={handleConfirmMarkPaid}
                     className="mt-4 space-y-3.5"
                   >
+                    {/* Opsi Rapel (Jumlah Bulan) */}
+                    {(() => {
+                      const baseShare =
+                        Number(markPaidContext.member?.share_amount) || 0
+                      const safeMonths = Math.max(
+                        1,
+                        Math.min(24, Number(markPaidMonths) || 1),
+                      )
+                      const existingPaidUntil =
+                        markPaidContext.member?.paid_until || null
+                      const startMonth =
+                        existingPaidUntil && existingPaidUntil >= billingMonth
+                          ? addMonthsToYm(existingPaidUntil, 1)
+                          : billingMonth
+                      const endMonth = addMonthsToYm(startMonth, safeMonths - 1)
+                      const periodPreview =
+                        safeMonths > 1
+                          ? `${formatYmShort(startMonth)} – ${formatYmShort(endMonth)} (Lunas s/d ${formatYmShort(endMonth)})`
+                          : `${formatYmShort(startMonth)} (Lunas s/d ${formatYmShort(startMonth)})`
+
+                      const applyMonths = (n) => {
+                        const clamped = Math.max(1, Math.min(24, n))
+                        setMarkPaidMonths(clamped)
+                        if (baseShare > 0) {
+                          setMarkPaidAmount(String(Math.round(baseShare * clamped)))
+                        }
+                      }
+
+                      return (
+                        <div className="space-y-2 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/40">
+                          <div className="flex items-center justify-between gap-2">
+                            <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                              Jumlah Bulan (Rapel)
+                            </label>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="number"
+                                min={1}
+                                max={24}
+                                value={markPaidMonths}
+                                onChange={(e) => {
+                                  const raw = e.target.value
+                                  if (raw === '') {
+                                    setMarkPaidMonths('')
+                                    return
+                                  }
+                                  const parsed = Number.parseInt(raw, 10)
+                                  if (!Number.isNaN(parsed)) {
+                                    applyMonths(parsed)
+                                  }
+                                }}
+                                onBlur={() => {
+                                  if (!markPaidMonths || Number(markPaidMonths) < 1) {
+                                    applyMonths(1)
+                                  }
+                                }}
+                                aria-label="Jumlah bulan rapel"
+                                className="w-14 rounded-lg border border-slate-200 bg-white px-2 py-1 text-center text-xs font-bold text-slate-900 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                              />
+                              <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                                bln
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap gap-1.5">
+                            {[1, 2, 3, 6, 12].map((n) => {
+                              const active = Number(markPaidMonths) === n
+                              return (
+                                <button
+                                  key={n}
+                                  type="button"
+                                  onClick={() => applyMonths(n)}
+                                  className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold transition ${
+                                    active
+                                      ? 'bg-emerald-600 text-white shadow-2xs'
+                                      : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800'
+                                  }`}
+                                >
+                                  {n} Bln
+                                </button>
+                              )
+                            })}
+                          </div>
+
+                          <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                            Periode: {periodPreview}
+                          </p>
+                        </div>
+                      )
+                    })()}
+
                     <div className="grid grid-cols-2 gap-3">
                       <div>
                         <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
