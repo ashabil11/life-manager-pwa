@@ -1,5 +1,8 @@
+import { createRequire } from 'module'
 import { createClient } from '@supabase/supabase-js'
-import webpush from 'web-push'
+
+const require = createRequire(import.meta.url)
+const webpush = require('web-push')
 
 function formatRupiahPlain(value) {
   const num = Number(value) || 0
