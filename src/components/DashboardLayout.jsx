@@ -28,12 +28,6 @@ import {
   unsubscribeWebPush,
 } from '../lib/webPush'
 import {
-  disableNotifications,
-  enableNotifications,
-  getNotificationStatus,
-  isOneSignalConfigured,
-} from '../lib/onesignal'
-import {
   clearPinConfig,
   getPinConfig,
   isPinBypassActive,
@@ -256,7 +250,6 @@ export default function DashboardLayout({
   // State Notifikasi Web Push (VAPID)
   const [isNotifModalOpen, setIsNotifModalOpen] = useState(false)
   const [notifState, setNotifState] = useState({
-    configured: isOneSignalConfigured,
     supported: true,
     optedIn: false,
     permission: 'default',
@@ -270,6 +263,7 @@ export default function DashboardLayout({
   })
   const [isNotifLoading, setIsNotifLoading] = useState(false)
   const [isSendingServerTest, setIsSendingServerTest] = useState(false)
+  const [isTestingCron, setIsTestingCron] = useState(false)
   const [notifError, setNotifError] = useState('')
 
   const currentTab =
@@ -404,6 +398,34 @@ export default function DashboardLayout({
       )
     } finally {
       setIsSendingServerTest(false)
+    }
+  }
+
+  const handleTestCronReminders = async () => {
+    if (isTestingCron || !userId) return
+    setIsTestingCron(true)
+    setNotifError('')
+    setPrefsNotice('')
+    try {
+      const response = await fetch('/api/cron-reminders', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ testUserId: userId }),
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        throw new Error(
+          data?.error || `Cron mengembalikan error (${response.status}).`,
+        )
+      }
+      setPrefsNotice(
+        data?.message ||
+          `Cron sukses! (${data?.notificationsSent || 0} notifikasi terkirim).`,
+      )
+    } catch (err) {
+      setNotifError(err?.message || 'Gagal menjalankan tes cron pengingat.')
+    } finally {
+      setIsTestingCron(false)
     }
   }
 
@@ -1165,6 +1187,24 @@ export default function DashboardLayout({
                   </span>
                 </button>
               </div>
+
+              <button
+                type="button"
+                disabled={isTestingCron}
+                onClick={handleTestCronReminders}
+                className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-indigo-200/80 bg-indigo-50/70 py-2 text-[11px] font-semibold text-indigo-700 transition hover:bg-indigo-100 disabled:opacity-60 dark:border-indigo-500/30 dark:bg-indigo-500/10 dark:text-indigo-300"
+              >
+                {isTestingCron ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Bell className="h-3.5 w-3.5" />
+                )}
+                <span>
+                  {isTestingCron
+                    ? 'Menjalankan Cron Pengingat...'
+                    : 'Tes Jalankan Cron Pengingat Hari Ini'}
+                </span>
+              </button>
 
               {/* Preferensi Kategori Pengingat */}
               <div className="space-y-2.5 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3.5">

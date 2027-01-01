@@ -1820,6 +1820,100 @@ export default function TransactionModal({
                     <Trash2 className="h-3 w-3" />
                     <span>Hapus</span>
                   </button>
+                  {receiptFile && txType !== 'transfer' && (
+                    <button
+                      type="button"
+                      disabled={isScanning}
+                      onClick={async () => {
+                        if (!receiptFile || isScanning) return
+                        setIsScanning(true)
+                        setErrorMessage('')
+                        setScanNotice('')
+                        try {
+                          const compressedBlob = await compressReceiptImage(
+                            receiptFile,
+                            1280,
+                            0.75,
+                          )
+                          const imageBase64 = await new Promise(
+                            (resolve, reject) => {
+                              const reader = new FileReader()
+                              reader.onloadend = () => resolve(reader.result)
+                              reader.onerror = () =>
+                                reject(
+                                  new Error('Gagal membaca file foto nota.'),
+                                )
+                              reader.readAsDataURL(compressedBlob)
+                            },
+                          )
+                          const res = await fetch('/api/ai/scan-receipt', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                              imageBase64,
+                              mimeType: 'image/jpeg',
+                            }),
+                          })
+                          const data = await res.json().catch(() => ({}))
+                          if (!res.ok) {
+                            throw new Error(
+                              data?.error ||
+                                `Gagal memindai nota (status ${res.status}).`,
+                            )
+                          }
+                          if (data.merchant) {
+                            setTxDescription(`Belanja ${data.merchant}`)
+                          }
+                          if (data.date) {
+                            setTxDate(data.date)
+                          }
+                          if (Number(data.total) > 0) {
+                            setTxAmount(String(Math.round(Number(data.total))))
+                          }
+                          if (Array.isArray(data.items) && data.items.length > 0) {
+                            setTxItems(
+                              data.items.map((it, idx) => ({
+                                id: `ocr-${Date.now()}-${idx}`,
+                                name: it.name || '',
+                                qty: Math.max(1, Number(it.qty) || 1),
+                                amount: String(
+                                  Math.round(Number(it.price ?? it.amount) || 0),
+                                ),
+                              })),
+                            )
+                            if (Number(data.total) > 0) {
+                              setSyncTotalFromItems(false)
+                            }
+                          }
+                          setScanNotice(
+                            Number(data.total) > 0
+                              ? `Nota berhasil dibaca AI (${data.items?.length || 0} item)! Periksa kembali sebelum menyimpan.`
+                              : 'Foto nota tidak terbaca jelas. Silakan lengkapi secara manual.',
+                          )
+                        } catch (err) {
+                          setErrorMessage(
+                            err?.message ||
+                              'Gagal memindai foto nota dengan AI. Silakan coba lagi atau isi manual.',
+                          )
+                        } finally {
+                          setIsScanning(false)
+                        }
+                      }}
+                      className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-indigo-500 disabled:opacity-60"
+                    >
+                      {isScanning ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          <span>Membaca Nota dengan AI...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles className="h-3.5 w-3.5" />
+                          <span>Scan Otomatis dengan AI</span>
+                        </>
+                      )}
+                    </button>
+                  )}
                 </div>
               ) : (
                 <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3.5 py-3 text-xs font-medium text-slate-600 transition hover:border-slate-400 hover:bg-slate-100">

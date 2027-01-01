@@ -14,10 +14,7 @@ export default defineConfig({
         enabled: true,
       },
       workbox: {
-        importScripts: [
-          '/push-sw.js',
-          'https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.sw.js',
-        ],
+        importScripts: ['/push-sw.js'],
       },
       includeAssets: [
         'favicon.png',

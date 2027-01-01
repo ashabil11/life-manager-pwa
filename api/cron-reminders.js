@@ -70,8 +70,20 @@ function diffDaysYmd(targetYmd, todayYmd) {
 }
 
 export default async function handler(req, res) {
+  const body =
+    req.method === 'POST'
+      ? typeof req.body === 'string'
+        ? JSON.parse(req.body || '{}')
+        : req.body || {}
+      : {}
+  const testUserId =
+    req.method === 'POST' && typeof body?.testUserId === 'string'
+      ? body.testUserId.trim()
+      : ''
+
+  // Validasi CRON_SECRET untuk panggilan cron terjadwal (GET)
   const cronSecret = process.env.CRON_SECRET
-  if (cronSecret) {
+  if (!testUserId && cronSecret) {
     const authHeader = req.headers.authorization || ''
     const querySecret = req.query?.secret || ''
     if (
@@ -83,7 +95,7 @@ export default async function handler(req, res) {
   }
 
   const supabaseUrl =
-    process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL
+    process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY
   const vapidPublicKey =
     process.env.VAPID_PUBLIC_KEY || process.env.VITE_VAPID_PUBLIC_KEY
@@ -93,7 +105,7 @@ export default async function handler(req, res) {
 
   if (!supabaseUrl || !serviceRoleKey) {
     return res.status(500).json({
-      error: 'VITE_SUPABASE_URL atau SUPABASE_SERVICE_ROLE_KEY belum diatur.',
+      error: 'SUPABASE_URL atau SUPABASE_SERVICE_ROLE_KEY belum diatur.',
     })
   }
   if (!vapidPublicKey || !vapidPrivateKey) {
@@ -111,17 +123,21 @@ export default async function handler(req, res) {
   const { year, month, day, wibDateStr, wibTomorrowStr } = getWibTodayParts()
 
   try {
-    // 1. Ambil semua perangkat yang berlangganan Web Push
-    const { data: allSubs, error: subsErr } = await supabase
+    // 1. Ambil perangkat yang berlangganan Web Push
+    let subsQuery = supabase
       .from('push_subscriptions')
       .select('id, user_id, endpoint, p256dh, auth')
+    if (testUserId) {
+      subsQuery = subsQuery.eq('user_id', testUserId)
+    }
+    const { data: allSubs, error: subsErr } = await subsQuery
     if (subsErr) throw subsErr
 
     if (!allSubs || allSubs.length === 0) {
       return res.status(200).json({
         ok: true,
         date: wibDateStr,
-        sent: 0,
+        notificationsSent: 0,
         message: 'Tidak ada perangkat terdaftar di push_subscriptions.',
       })
     }
@@ -133,17 +149,33 @@ export default async function handler(req, res) {
     }
     const userIds = Array.from(subsByUser.keys())
 
-    // 2. Ambil data pengingat untuk seluruh user yang berlangganan
-    const [debtsRes, billsRes, agendasRes, servicesRes] = await Promise.all([
+    // 2. Ambil preferensi notifikasi & data pengingat untuk semua user terkait
+    const [
+      profilesRes,
+      debtsRes,
+      billsRes,
+      agendasRes,
+      servicesRes,
+      habitsRes,
+      habitLogsRes,
+    ] = await Promise.all([
+      supabase
+        .from('profiles')
+        .select('id, notification_prefs')
+        .in('id', userIds),
       supabase
         .from('debts')
-        .select('id, user_id, type, person_name, amount, paid_amount, due_date, status')
+        .select(
+          'id, user_id, type, person_name, amount, paid_amount, due_date, status',
+        )
         .in('user_id', userIds)
         .neq('status', 'paid')
         .not('due_date', 'is', null),
       supabase
         .from('recurring_bills')
-        .select('id, user_id, name, amount, due_day, last_paid_month, is_active')
+        .select(
+          'id, user_id, name, amount, due_day, last_paid_month, is_active',
+        )
         .in('user_id', userIds)
         .eq('is_active', true),
       supabase
@@ -156,7 +188,26 @@ export default async function handler(req, res) {
         .select('id, user_id, title, next_due_date')
         .in('user_id', userIds)
         .not('next_due_date', 'is', null),
+      supabase.from('habits').select('id, user_id, name').in('user_id', userIds),
+      supabase
+        .from('habit_logs')
+        .select('habit_id, user_id')
+        .in('user_id', userIds)
+        .eq('completed_date', wibDateStr),
     ])
+
+    const prefsByUser = new Map()
+    for (const p of profilesRes.data || []) {
+      prefsByUser.set(p.id, p.notification_prefs || {})
+    }
+
+    const isCategoryAllowed = (uid, key) => {
+      const prefs = prefsByUser.get(uid)
+      if (!prefs) return true
+      if (prefs.enabled === false) return false
+      if (prefs[key] === false) return false
+      return true
+    }
 
     const notificationsByUser = new Map()
     const pushQueueItem = (uid, item) => {
@@ -166,9 +217,13 @@ export default async function handler(req, res) {
 
     // a) Utang / Piutang jatuh tempo Hari Ini (H-0) atau Besok (H-1)
     for (const d of debtsRes.data || []) {
+      if (!isCategoryAllowed(d.user_id, 'bills')) continue
       const diff = diffDaysYmd(d.due_date, wibDateStr)
       if (diff === 0 || diff === 1) {
-        const rem = Math.max(0, (Number(d.amount) || 0) - (Number(d.paid_amount) || 0))
+        const rem = Math.max(
+          0,
+          (Number(d.amount) || 0) - (Number(d.paid_amount) || 0),
+        )
         const label = d.type === 'piutang' ? 'Piutang' : 'Utang'
         const when = diff === 0 ? 'Hari Ini' : 'Besok (H-1)'
         pushQueueItem(d.user_id, {
@@ -180,8 +235,9 @@ export default async function handler(req, res) {
       }
     }
 
-    // b) Tagihan Berulang mendekati jatuh tempo (H-3 s/d H-0)
+    // b) Tagihan Berulang mendekati jatuh tempo (H-3, H-1, H-0)
     for (const b of billsRes.data || []) {
+      if (!isCategoryAllowed(b.user_id, 'bills')) continue
       const { daysUntil, targetMonth } = getDaysUntilBillingDay(
         b.due_day,
         year,
@@ -204,10 +260,11 @@ export default async function handler(req, res) {
 
     // c) Agenda hari ini
     for (const a of agendasRes.data || []) {
+      if (!isCategoryAllowed(a.user_id, 'agendas')) continue
       const dueStr = String(a.due_at || '').slice(0, 10)
       if (dueStr === wibDateStr) {
         pushQueueItem(a.user_id, {
-          title: `📅 Agenda Hari Ini`,
+          title: '📅 Agenda Hari Ini',
           body: a.title || 'Ada agenda yang perlu diselesaikan hari ini.',
           tag: `agenda-${a.id}`,
           url: '/',
@@ -217,6 +274,7 @@ export default async function handler(req, res) {
 
     // d) Jadwal Servis jatuh tempo hari ini atau H-3 / H-1
     for (const s of servicesRes.data || []) {
+      if (!isCategoryAllowed(s.user_id, 'services')) continue
       const diff = diffDaysYmd(s.next_due_date, wibDateStr)
       if (diff === 0 || diff === 1 || diff === 3) {
         const when = diff === 0 ? 'Hari Ini' : `H-${diff}`
@@ -224,6 +282,30 @@ export default async function handler(req, res) {
           title: `🔧 Jadwal Servis ${when}`,
           body: `${s.title || 'Perawatan kendaraan'} jatuh tempo ${s.next_due_date}`,
           tag: `service-${s.id}`,
+          url: '/',
+        })
+      }
+    }
+
+    // e) Pengingat Habit Harian (jika ada habit yang belum dicentang hari ini)
+    const completedHabitIds = new Set(
+      (habitLogsRes.data || []).map((l) => l.habit_id),
+    )
+    const pendingHabitsByUser = new Map()
+    for (const h of habitsRes.data || []) {
+      if (!isCategoryAllowed(h.user_id, 'habits')) continue
+      if (completedHabitIds.has(h.id)) continue
+      if (!pendingHabitsByUser.has(h.user_id)) {
+        pendingHabitsByUser.set(h.user_id, [])
+      }
+      pendingHabitsByUser.get(h.user_id).push(h.name)
+    }
+    for (const [uid, habitNames] of pendingHabitsByUser.entries()) {
+      if (habitNames.length > 0) {
+        pushQueueItem(uid, {
+          title: `🔥 ${habitNames.length} Habit Belum Dicentang Hari Ini`,
+          body: habitNames.slice(0, 3).join(', '),
+          tag: `habits-${wibDateStr}`,
           url: '/',
         })
       }
@@ -237,7 +319,6 @@ export default async function handler(req, res) {
       const userSubs = subsByUser.get(uid) || []
       if (userSubs.length === 0 || items.length === 0) continue
 
-      // Gabungkan jika terlalu banyak agar tidak spam, atau kirim maks 3 notif per user
       const toSend =
         items.length <= 3
           ? items
@@ -296,6 +377,10 @@ export default async function handler(req, res) {
       usersChecked: userIds.length,
       notificationsSent: totalSent,
       expiredCleaned: expiredSubIds.length,
+      message:
+        totalSent > 0
+          ? `Cron berhasil! ${totalSent} notifikasi pengingat terkirim.`
+          : 'Cron berhasil berjalan! Tidak ada pengingat yang jatuh tempo hari ini.',
     })
   } catch (err) {
     return res.status(500).json({
