@@ -23,6 +23,11 @@ import {
 } from 'lucide-react'
 import { useWorkspace } from '../context/WorkspaceContext'
 import {
+  getWebPushDiagnostics,
+  subscribeWebPush,
+  unsubscribeWebPush,
+} from '../lib/webPush'
+import {
   disableNotifications,
   enableNotifications,
   getNotificationStatus,
@@ -248,7 +253,7 @@ export default function DashboardLayout({
     }
   }, [isDarkMode])
 
-  // State Notifikasi OneSignal
+  // State Notifikasi Web Push (VAPID)
   const [isNotifModalOpen, setIsNotifModalOpen] = useState(false)
   const [notifState, setNotifState] = useState({
     configured: isOneSignalConfigured,
@@ -256,7 +261,15 @@ export default function DashboardLayout({
     optedIn: false,
     permission: 'default',
   })
+  const [pushDiag, setPushDiag] = useState({
+    permission: 'default',
+    swActive: false,
+    subscribedInBrowser: false,
+    savedInDb: false,
+    vapidConfigured: false,
+  })
   const [isNotifLoading, setIsNotifLoading] = useState(false)
+  const [isSendingServerTest, setIsSendingServerTest] = useState(false)
   const [notifError, setNotifError] = useState('')
 
   const currentTab =
@@ -265,32 +278,42 @@ export default function DashboardLayout({
   const userEmail = session?.user?.email ?? ''
 
   const refreshNotificationStatus = useCallback(async () => {
-    if (!isOneSignalConfigured) return
     setNotifError('')
     try {
-      const status = await getNotificationStatus()
-      setNotifState(status)
+      const diag = await getWebPushDiagnostics(userId)
+      setPushDiag(diag)
+      setNotifState((prev) => ({
+        ...prev,
+        supported: diag.supported,
+        permission: diag.permission,
+        optedIn: Boolean(diag.savedInDb && diag.permission === 'granted'),
+      }))
     } catch (err) {
       setNotifError(
-        err?.message || 'Gagal memeriksa status notifikasi OneSignal.',
+        err?.message || 'Gagal memeriksa status notifikasi perangkat.',
       )
     }
-  }, [])
+  }, [userId])
 
   useEffect(() => {
-    if (!isOneSignalConfigured) return undefined
+    if (!userId) return undefined
     let isMounted = true
-    getNotificationStatus()
-      .then((status) => {
-        if (isMounted) setNotifState(status)
+    getWebPushDiagnostics(userId)
+      .then((diag) => {
+        if (!isMounted) return
+        setPushDiag(diag)
+        setNotifState((prev) => ({
+          ...prev,
+          supported: diag.supported,
+          permission: diag.permission,
+          optedIn: Boolean(diag.savedInDb && diag.permission === 'granted'),
+        }))
       })
-      .catch(() => {
-        // Biarkan silent saat startup; error akan ditampilkan jika user membuka modal
-      })
+      .catch(() => {})
     return () => {
       isMounted = false
     }
-  }, [])
+  }, [userId])
 
   const handleOpenNotifModal = () => {
     setIsNotifModalOpen(true)
@@ -303,22 +326,16 @@ export default function DashboardLayout({
     setNotifError('')
     setPrefsNotice('')
     try {
-      if (
-        !notifState.optedIn &&
-        typeof window !== 'undefined' &&
-        'Notification' in window &&
-        window.Notification.permission !== 'granted'
-      ) {
-        const perm = await window.Notification.requestPermission()
-        setNotifState((prev) => ({ ...prev, permission: perm }))
+      if (notifState.optedIn || pushDiag.savedInDb) {
+        await unsubscribeWebPush(userId)
+        setPrefsNotice('Notifikasi background dinonaktifkan untuk perangkat ini.')
+      } else {
+        await subscribeWebPush(userId)
+        setPrefsNotice(
+          'Notifikasi background (Web Push) aktif & perangkat tersimpan di database!',
+        )
       }
-
-      if (isOneSignalConfigured) {
-        const nextStatus = notifState.optedIn
-          ? await disableNotifications()
-          : await enableNotifications()
-        setNotifState(nextStatus)
-      }
+      await refreshNotificationStatus()
     } catch (err) {
       setNotifError(
         err?.message || 'Gagal mengubah pengaturan notifikasi. Coba lagi.',
@@ -352,30 +369,41 @@ export default function DashboardLayout({
     }
   }
 
-  const handleSendTestNotification = () => {
+  const handleSendTestNotification = async () => {
+    if (isSendingServerTest) return
     setNotifError('')
     setPrefsNotice('')
-    if (typeof window === 'undefined' || !('Notification' in window)) {
-      setNotifError('Browser ini tidak mendukung notifikasi.')
+    if (!userId) {
+      setNotifError('Sesi pengguna tidak ditemukan.')
       return
     }
-    if (window.Notification.permission !== 'granted') {
-      setNotifError(
-        'Izin notifikasi belum aktif. Klik "Aktifkan Notifikasi" terlebih dahulu.',
-      )
-      return
-    }
+    setIsSendingServerTest(true)
+    setPrefsNotice(
+      'Mengirim tes push dari server dalam 5 detik... Silakan minimize/tutup aplikasi untuk mengetes notif background!',
+    )
     try {
-      new window.Notification('Tes Notifikasi — My Life Manager', {
-        body: `Notifikasi aktif! Pengingat harian dijadwalkan pukul ${notifPrefs.reminder_time}.`,
-        icon: '/pwa-192x192.png',
+      const response = await fetch('/api/push/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId, delaySeconds: 5 }),
       })
-      setPrefsNotice('Tes notifikasi berhasil dikirim!')
-      setTimeout(() => setPrefsNotice(''), 3000)
-    } catch {
-      setNotifError(
-        'Browser membatasi notifikasi langsung. Pastikan PWA terpasang di Home Screen.',
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        throw new Error(
+          data?.error || `Server mengembalikan error (${response.status}).`,
+        )
+      }
+      setPrefsNotice(
+        data?.message || 'Tes notifikasi berhasil dikirim dari server!',
       )
+      await refreshNotificationStatus()
+    } catch (err) {
+      setPrefsNotice('')
+      setNotifError(
+        err?.message || 'Gagal mengirim tes notifikasi dari server.',
+      )
+    } finally {
+      setIsSendingServerTest(false)
     }
   }
 
@@ -1019,61 +1047,78 @@ export default function DashboardLayout({
             </div>
 
             <div className="mt-4 space-y-3.5">
-              {/* Status Izin Browser */}
-              {(() => {
-                const browserPerm =
-                  typeof window !== 'undefined' && 'Notification' in window
-                    ? window.Notification.permission
-                    : 'unsupported'
-                const permLabel =
-                  browserPerm === 'granted'
-                    ? 'Aktif'
-                    : browserPerm === 'denied'
-                      ? 'Diblokir'
-                      : 'Belum Diizinkan'
-                const permBadge =
-                  browserPerm === 'granted'
-                    ? 'bg-emerald-100 text-emerald-700'
-                    : browserPerm === 'denied'
-                      ? 'bg-rose-100 text-rose-700'
-                      : 'bg-amber-100 text-amber-800'
-
-                return (
-                  <div className="flex items-center justify-between rounded-2xl bg-slate-50 px-4 py-3">
-                    <div>
-                      <p className="text-[11px] font-medium text-slate-400">
-                        Izin Notifikasi Browser
-                      </p>
-                      <p className="mt-0.5 text-sm font-bold text-slate-900">
-                        {permLabel}
-                      </p>
-                    </div>
-                    <span
-                      className={`rounded-full px-3 py-1 text-xs font-semibold ${permBadge}`}
-                    >
-                      {permLabel}
-                    </span>
-                  </div>
-                )
-              })()}
+              {/* Panel Diagnostik Status Notifikasi Background */}
+              <div className="space-y-2 rounded-2xl border border-slate-200/80 bg-slate-50 px-4 py-3 text-xs dark:border-slate-800 dark:bg-slate-800/60">
+                <p className="text-[11px] font-bold tracking-wide text-slate-500 uppercase dark:text-slate-400">
+                  Status &amp; Diagnostik Push
+                </p>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-600 dark:text-slate-300">
+                    Izin Browser
+                  </span>
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                      pushDiag.permission === 'granted'
+                        ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                        : pushDiag.permission === 'denied'
+                          ? 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
+                          : 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                    }`}
+                  >
+                    {pushDiag.permission === 'granted'
+                      ? 'Granted'
+                      : pushDiag.permission === 'denied'
+                        ? 'Denied'
+                        : 'Default'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-600 dark:text-slate-300">
+                    Service Worker
+                  </span>
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                      pushDiag.swActive
+                        ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                        : 'bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    {pushDiag.swActive ? 'Aktif' : 'Tidak Aktif'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-600 dark:text-slate-300">
+                    Subscription di Database
+                  </span>
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                      pushDiag.savedInDb
+                        ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                        : 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                    }`}
+                  >
+                    {pushDiag.savedInDb ? 'Tersimpan' : 'Belum Tersimpan'}
+                  </span>
+                </div>
+              </div>
 
               {notifError && (
                 <div
                   role="alert"
-                  className="flex items-start gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700"
+                  className="flex items-start gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"
                 >
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
                   <span>{notifError}</span>
                 </div>
               )}
 
               {prefsNotice && (
-                <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-700">
+                <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300">
                   {prefsNotice}
                 </div>
               )}
 
-              {/* Tombol Aktifkan / Nonaktifkan & Tes Notifikasi */}
+              {/* Tombol Aktifkan / Nonaktifkan & Tes Notif Server */}
               <div className="grid grid-cols-2 gap-2">
                 <button
                   id="toggle-notification-button"
@@ -1082,7 +1127,7 @@ export default function DashboardLayout({
                   disabled={isNotifLoading}
                   className={`flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-semibold transition disabled:opacity-60 ${
                     notifState.optedIn
-                      ? 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      ? 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200'
                       : 'bg-slate-900 text-white hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500'
                   }`}
                 >
@@ -1104,11 +1149,20 @@ export default function DashboardLayout({
                 <button
                   id="test-notification-button"
                   type="button"
+                  disabled={isSendingServerTest}
                   onClick={handleSendTestNotification}
-                  className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white py-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+                  className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white py-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
                 >
-                  <Bell className="h-3.5 w-3.5 text-emerald-600" />
-                  <span>Kirim Tes Notifikasi</span>
+                  {isSendingServerTest ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600" />
+                  ) : (
+                    <Bell className="h-3.5 w-3.5 text-emerald-600" />
+                  )}
+                  <span>
+                    {isSendingServerTest
+                      ? 'Mengirim (5 dtk)...'
+                      : 'Tes Notif Server'}
+                  </span>
                 </button>
               </div>
 

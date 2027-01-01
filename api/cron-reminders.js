@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js'
+import webpush from 'web-push'
 
 function formatRupiahPlain(value) {
   const num = Number(value) || 0
@@ -13,29 +14,23 @@ function getWibTodayParts() {
     month: '2-digit',
     day: '2-digit',
   }).format(now)
-  const wibTimeStr = new Intl.DateTimeFormat('id-ID', {
-    timeZone: 'Asia/Jakarta',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  }).format(now)
-
   const [year, month, day] = wibDateStr.split('-').map(Number)
-  return { year, month, day, wibDateStr, wibTimeStr }
+  const tomorrowDate = new Date(Date.UTC(year, month - 1, day + 1))
+  const wibTomorrowStr = tomorrowDate.toISOString().slice(0, 10)
+  return {
+    year,
+    month,
+    day,
+    wibDateStr,
+    wibTomorrowStr,
+    currentMonthStr: `${year}-${String(month).padStart(2, '0')}`,
+  }
 }
 
 function daysInMonth(year, month) {
   return new Date(Date.UTC(year, month, 0)).getUTCDate()
 }
 
-/**
- * Menghitung selisih hari menuju tanggal jatuh tempo berikutnya (1-31)
- * dengan akurat menangani pergantian bulan (28/29/30/31 hari).
- */
 function getDaysUntilBillingDay(billingDay, todayYear, todayMonth, todayDay) {
   const safeBillingDay = Math.min(31, Math.max(1, Number(billingDay) || 1))
   const todayUtc = Date.UTC(todayYear, todayMonth - 1, todayDay)
@@ -64,44 +59,15 @@ function getDaysUntilBillingDay(billingDay, todayYear, todayMonth, todayDay) {
   return { daysUntil, targetMonth, targetDay: dayNextMonth }
 }
 
-async function sendOneSignalPush({
-  appId,
-  restApiKey,
-  externalIds,
-  title,
-  message,
-}) {
-  const res = await fetch('https://api.onesignal.com/notifications', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Key ${restApiKey}`,
-    },
-    body: JSON.stringify({
-      app_id: appId,
-      target_channel: 'push',
-      include_aliases: {
-        external_id: externalIds,
-      },
-      headings: { en: title, id: title },
-      contents: { en: message, id: message },
-      url: 'https://mylife-mngr.vercel.app',
-    }),
-  })
-
-  const data = await res.json().catch(() => ({}))
-  if (!res.ok) {
-    throw new Error(
-      data?.errors?.[0] ||
-        data?.message ||
-        `OneSignal API error (${res.status})`,
-    )
-  }
-  return data
+function diffDaysYmd(targetYmd, todayYmd) {
+  if (!targetYmd) return null
+  const t = new Date(`${String(targetYmd).slice(0, 10)}T00:00:00Z`)
+  const now = new Date(`${todayYmd}T00:00:00Z`)
+  if (Number.isNaN(t.getTime()) || Number.isNaN(now.getTime())) return null
+  return Math.round((t.getTime() - now.getTime()) / 86400000)
 }
 
 export default async function handler(req, res) {
-  // Validasi CRON_SECRET jika diatur di Environment Variables
   const cronSecret = process.env.CRON_SECRET
   if (cronSecret) {
     const authHeader = req.headers.authorization || ''
@@ -117,303 +83,221 @@ export default async function handler(req, res) {
   const supabaseUrl =
     process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL
   const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY
-  const oneSignalAppId =
-    process.env.ONESIGNAL_APP_ID || process.env.VITE_ONESIGNAL_APP_ID
-  const oneSignalRestKey = process.env.ONESIGNAL_REST_API_KEY
+  const vapidPublicKey =
+    process.env.VAPID_PUBLIC_KEY || process.env.VITE_VAPID_PUBLIC_KEY
+  const vapidPrivateKey = process.env.VAPID_PRIVATE_KEY
+  const vapidSubject =
+    process.env.VAPID_SUBJECT || 'mailto:admin@mylifemanager.app'
 
   if (!supabaseUrl || !serviceRoleKey) {
     return res.status(500).json({
-      error:
-        'Missing VITE_SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY environment variable.',
+      error: 'VITE_SUPABASE_URL atau SUPABASE_SERVICE_ROLE_KEY belum diatur.',
+    })
+  }
+  if (!vapidPublicKey || !vapidPrivateKey) {
+    return res.status(500).json({
+      error: 'VAPID_PUBLIC_KEY atau VAPID_PRIVATE_KEY belum diatur.',
     })
   }
 
-  if (!oneSignalAppId || !oneSignalRestKey) {
-    return res.status(500).json({
-      error:
-        'Missing ONESIGNAL_APP_ID or ONESIGNAL_REST_API_KEY environment variable.',
-    })
-  }
+  webpush.setVapidDetails(vapidSubject, vapidPublicKey, vapidPrivateKey)
 
   const supabase = createClient(supabaseUrl, serviceRoleKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
+    auth: { persistSession: false },
   })
 
-  const { year, month, day, wibDateStr, wibTimeStr } = getWibTodayParts()
-  const details = []
-  let sentCount = 0
+  const { year, month, day, wibDateStr, wibTomorrowStr } = getWibTodayParts()
 
   try {
-    // 1. Ambil semua Patungan & Tagihan Rutin aktif
-    const [subsRes, billsRes] = await Promise.all([
-      supabase
-        .from('shared_subscriptions')
-        .select('*')
-        .neq('is_active', false),
-      supabase.from('recurring_bills').select('*').neq('is_active', false),
-    ])
+    // 1. Ambil semua perangkat yang berlangganan Web Push
+    const { data: allSubs, error: subsErr } = await supabase
+      .from('push_subscriptions')
+      .select('id, user_id, endpoint, p256dh, auth')
+    if (subsErr) throw subsErr
 
-    if (subsRes.error) throw subsRes.error
-    if (billsRes.error) throw billsRes.error
-
-    // Saring yang H-3 atau Hari-H (H-0)
-    const dueSubs = (subsRes.data || [])
-      .map((sub) => ({
-        sub,
-        dueInfo: getDaysUntilBillingDay(sub.billing_day, year, month, day),
-      }))
-      .filter(({ dueInfo }) => dueInfo.daysUntil === 3 || dueInfo.daysUntil === 0)
-
-    const dueBills = (billsRes.data || [])
-      .map((bill) => ({
-        bill,
-        dueInfo: getDaysUntilBillingDay(bill.due_day, year, month, day),
-      }))
-      .filter(
-        ({ bill, dueInfo }) =>
-          (dueInfo.daysUntil === 3 || dueInfo.daysUntil === 0) &&
-          bill.last_paid_month !== dueInfo.targetMonth,
-      )
-
-    if (dueSubs.length === 0 && dueBills.length === 0) {
+    if (!allSubs || allSubs.length === 0) {
       return res.status(200).json({
-        checkedAtWIB: `${wibDateStr} (${wibTimeStr} WIB)`,
-        sentCount: 0,
-        details: [],
+        ok: true,
+        date: wibDateStr,
+        sent: 0,
+        message: 'Tidak ada perangkat terdaftar di push_subscriptions.',
       })
     }
 
-    // 2. Ambil anggota, pembayaran anggota, dan pembayaran tagihan untuk Patungan yang jatuh tempo
-    let subMembers = []
-    let subPayments = []
-    let subBillPayments = []
+    const subsByUser = new Map()
+    for (const s of allSubs) {
+      if (!subsByUser.has(s.user_id)) subsByUser.set(s.user_id, [])
+      subsByUser.get(s.user_id).push(s)
+    }
+    const userIds = Array.from(subsByUser.keys())
 
-    if (dueSubs.length > 0) {
-      const subIds = dueSubs.map(({ sub }) => sub.id)
-      const targetMonths = [
-        ...new Set(dueSubs.map(({ dueInfo }) => dueInfo.targetMonth)),
-      ]
+    // 2. Ambil data pengingat untuk seluruh user yang berlangganan
+    const [debtsRes, billsRes, agendasRes, servicesRes] = await Promise.all([
+      supabase
+        .from('debts')
+        .select('id, user_id, type, person_name, amount, paid_amount, due_date, status')
+        .in('user_id', userIds)
+        .neq('status', 'paid')
+        .not('due_date', 'is', null),
+      supabase
+        .from('recurring_bills')
+        .select('id, user_id, name, amount, due_day, last_paid_month, is_active')
+        .in('user_id', userIds)
+        .eq('is_active', true),
+      supabase
+        .from('agendas')
+        .select('id, user_id, title, due_at, status')
+        .in('user_id', userIds)
+        .eq('status', 'pending'),
+      supabase
+        .from('maintenance_schedules')
+        .select('id, user_id, title, next_due_date')
+        .in('user_id', userIds)
+        .not('next_due_date', 'is', null),
+    ])
 
-      const [mRes, pRes, bpRes] = await Promise.all([
-        supabase
-          .from('shared_subscription_members')
-          .select('*')
-          .in('subscription_id', subIds),
-        supabase
-          .from('shared_subscription_payments')
-          .select('*')
-          .in('subscription_id', subIds)
-          .in('billing_month', targetMonths),
-        supabase
-          .from('shared_subscription_bill_payments')
-          .select('*')
-          .in('subscription_id', subIds)
-          .in('billing_month', targetMonths),
-      ])
-
-      if (mRes.error) throw mRes.error
-      if (pRes.error) throw pRes.error
-      if (bpRes.error) throw bpRes.error
-
-      subMembers = mRes.data || []
-      subPayments = pRes.data || []
-      subBillPayments = bpRes.data || []
+    const notificationsByUser = new Map()
+    const pushQueueItem = (uid, item) => {
+      if (!notificationsByUser.has(uid)) notificationsByUser.set(uid, [])
+      notificationsByUser.get(uid).push(item)
     }
 
-    // 3. Ambil anggota workspace untuk semua item yang memiliki workspace_id
-    const workspaceIds = [
-      ...new Set([
-        ...dueSubs.map(({ sub }) => sub.workspace_id).filter(Boolean),
-        ...dueBills.map(({ bill }) => bill.workspace_id).filter(Boolean),
-      ]),
-    ]
+    // a) Utang / Piutang jatuh tempo Hari Ini (H-0) atau Besok (H-1)
+    for (const d of debtsRes.data || []) {
+      const diff = diffDaysYmd(d.due_date, wibDateStr)
+      if (diff === 0 || diff === 1) {
+        const rem = Math.max(0, (Number(d.amount) || 0) - (Number(d.paid_amount) || 0))
+        const label = d.type === 'piutang' ? 'Piutang' : 'Utang'
+        const when = diff === 0 ? 'Hari Ini' : 'Besok (H-1)'
+        pushQueueItem(d.user_id, {
+          title: `💳 ${label} Jatuh Tempo ${when}`,
+          body: `${d.person_name} — Sisa ${formatRupiahPlain(rem)}`,
+          tag: `debt-${d.id}`,
+          url: '/',
+        })
+      }
+    }
 
-    const wsMembersByWsId = new Map()
-    if (workspaceIds.length > 0) {
-      const { data: wsMembers, error: wsErr } = await supabase
-        .from('workspace_members')
-        .select('workspace_id, user_id')
-        .in('workspace_id', workspaceIds)
-      if (wsErr) throw wsErr
+    // b) Tagihan Berulang mendekati jatuh tempo (H-3 s/d H-0)
+    for (const b of billsRes.data || []) {
+      const { daysUntil, targetMonth } = getDaysUntilBillingDay(
+        b.due_day,
+        year,
+        month,
+        day,
+      )
+      if (
+        (daysUntil === 0 || daysUntil === 1 || daysUntil === 3) &&
+        b.last_paid_month !== targetMonth
+      ) {
+        const when = daysUntil === 0 ? 'Hari Ini' : `H-${daysUntil}`
+        pushQueueItem(b.user_id, {
+          title: `🧾 Tagihan ${when}: ${b.name}`,
+          body: `Nominal ${formatRupiahPlain(b.amount)} • Jatuh tempo tgl ${b.due_day}`,
+          tag: `bill-${b.id}`,
+          url: '/',
+        })
+      }
+    }
 
-      for (const wm of wsMembers || []) {
-        if (!wsMembersByWsId.has(wm.workspace_id)) {
-          wsMembersByWsId.set(wm.workspace_id, [])
+    // c) Agenda hari ini
+    for (const a of agendasRes.data || []) {
+      const dueStr = String(a.due_at || '').slice(0, 10)
+      if (dueStr === wibDateStr) {
+        pushQueueItem(a.user_id, {
+          title: `📅 Agenda Hari Ini`,
+          body: a.title || 'Ada agenda yang perlu diselesaikan hari ini.',
+          tag: `agenda-${a.id}`,
+          url: '/',
+        })
+      }
+    }
+
+    // d) Jadwal Servis jatuh tempo hari ini atau H-3 / H-1
+    for (const s of servicesRes.data || []) {
+      const diff = diffDaysYmd(s.next_due_date, wibDateStr)
+      if (diff === 0 || diff === 1 || diff === 3) {
+        const when = diff === 0 ? 'Hari Ini' : `H-${diff}`
+        pushQueueItem(s.user_id, {
+          title: `🔧 Jadwal Servis ${when}`,
+          body: `${s.title || 'Perawatan kendaraan'} jatuh tempo ${s.next_due_date}`,
+          tag: `service-${s.id}`,
+          url: '/',
+        })
+      }
+    }
+
+    // 3. Kirim Web Push ke setiap perangkat user & bersihkan subscription expired
+    let totalSent = 0
+    const expiredSubIds = []
+
+    for (const [uid, items] of notificationsByUser.entries()) {
+      const userSubs = subsByUser.get(uid) || []
+      if (userSubs.length === 0 || items.length === 0) continue
+
+      // Gabungkan jika terlalu banyak agar tidak spam, atau kirim maks 3 notif per user
+      const toSend =
+        items.length <= 3
+          ? items
+          : [
+              {
+                title: `🔔 ${items.length} Pengingat Hari Ini — My Life Manager`,
+                body: items
+                  .slice(0, 3)
+                  .map((i) => i.body)
+                  .join(' • '),
+                tag: `daily-digest-${wibDateStr}`,
+                url: '/',
+              },
+            ]
+
+      for (const notif of toSend) {
+        const payload = JSON.stringify({
+          title: notif.title,
+          body: notif.body,
+          icon: '/pwa-192x192.png',
+          badge: '/pwa-192x192.png',
+          tag: notif.tag,
+          url: notif.url || '/',
+        })
+
+        for (const sub of userSubs) {
+          try {
+            await webpush.sendNotification(
+              {
+                endpoint: sub.endpoint,
+                keys: { p256dh: sub.p256dh, auth: sub.auth },
+              },
+              payload,
+            )
+            totalSent += 1
+          } catch (pushErr) {
+            if (pushErr?.statusCode === 404 || pushErr?.statusCode === 410) {
+              expiredSubIds.push(sub.id)
+            }
+          }
         }
-        wsMembersByWsId.get(wm.workspace_id).push(wm.user_id)
       }
     }
 
-    const resolveRecipients = (item) => {
-      if (item.workspace_id && wsMembersByWsId.has(item.workspace_id)) {
-        return [...new Set(wsMembersByWsId.get(item.workspace_id))]
-      }
-      return item.user_id ? [item.user_id] : []
-    }
-
-    // 4. Ambil preferensi notifikasi semua kandidat penerima dari profiles
-    const allCandidateUserIds = [
-      ...new Set([
-        ...dueSubs.flatMap(({ sub }) => resolveRecipients(sub)),
-        ...dueBills.flatMap(({ bill }) => resolveRecipients(bill)),
-      ]),
-    ]
-
-    const allowedUserSet = new Set(allCandidateUserIds)
-    if (allCandidateUserIds.length > 0) {
-      const { data: profiles, error: profErr } = await supabase
-        .from('profiles')
-        .select('id, notification_prefs')
-        .in('id', allCandidateUserIds)
-      if (profErr) throw profErr
-
-      for (const prof of profiles || []) {
-        const prefs = prof.notification_prefs || {}
-        if (prefs.enabled === false || prefs.bills === false) {
-          allowedUserSet.delete(prof.id)
-        }
-      }
-    }
-
-    // 5. Kirim notifikasi Patungan (Shared Subscriptions)
-    for (const { sub, dueInfo } of dueSubs) {
-      const membersForSub = subMembers.filter(
-        (m) => m.subscription_id === sub.id,
-      )
-      const paymentsForMonth = subPayments.filter(
-        (p) =>
-          p.subscription_id === sub.id &&
-          p.billing_month === dueInfo.targetMonth &&
-          Boolean(p.is_paid),
-      )
-      const paidMemberIds = new Set(paymentsForMonth.map((p) => p.member_id))
-      const unpaidCount = membersForSub.filter(
-        (m) => !paidMemberIds.has(m.id),
-      ).length
-      const isBillPaid = subBillPayments.some(
-        (bp) =>
-          bp.subscription_id === sub.id &&
-          bp.billing_month === dueInfo.targetMonth,
-      )
-
-      // Hanya kirim jika tagihan belum dibayar ATAU masih ada anggota belum bayar
-      if (isBillPaid && unpaidCount === 0) {
-        details.push({
-          type: 'shared_subscription',
-          name: sub.name,
-          status: 'skipped_all_paid',
-        })
-        continue
-      }
-
-      const recipients = resolveRecipients(sub).filter((uid) =>
-        allowedUserSet.has(uid),
-      )
-      if (recipients.length === 0) {
-        details.push({
-          type: 'shared_subscription',
-          name: sub.name,
-          status: 'skipped_prefs_disabled',
-        })
-        continue
-      }
-
-      const title =
-        dueInfo.daysUntil === 0
-          ? `🚨 Hari Ini Jatuh Tempo: Patungan ${sub.name}`
-          : `⏰ H-3 Patungan ${sub.name}`
-
-      const unpaidText =
-        unpaidCount > 0
-          ? `${unpaidCount}/${membersForSub.length} anggota belum bayar — buka aplikasi untuk kirim pengingat WA 1-klik.`
-          : 'Semua anggota sudah lunas, jangan lupa bayar tagihan layanan.'
-
-      const message = `Jatuh tempo tgl ${dueInfo.targetDay} (${formatRupiahPlain(sub.total_price)}). ${unpaidText}`
-
-      try {
-        await sendOneSignalPush({
-          appId: oneSignalAppId,
-          restApiKey: oneSignalRestKey,
-          externalIds: recipients,
-          title,
-          message,
-        })
-        sentCount += 1
-        details.push({
-          type: 'shared_subscription',
-          name: sub.name,
-          daysUntil: dueInfo.daysUntil,
-          targetMonth: dueInfo.targetMonth,
-          recipientsCount: recipients.length,
-          status: 'sent',
-        })
-      } catch (err) {
-        details.push({
-          type: 'shared_subscription',
-          name: sub.name,
-          status: 'error',
-          error: err?.message || 'Failed to send OneSignal notification',
-        })
-      }
-    }
-
-    // 6. Kirim notifikasi Tagihan Rutin (Recurring Bills)
-    for (const { bill, dueInfo } of dueBills) {
-      const recipients = resolveRecipients(bill).filter((uid) =>
-        allowedUserSet.has(uid),
-      )
-      if (recipients.length === 0) {
-        details.push({
-          type: 'recurring_bill',
-          name: bill.name,
-          status: 'skipped_prefs_disabled',
-        })
-        continue
-      }
-
-      const title =
-        dueInfo.daysUntil === 0
-          ? `🚨 Hari Ini Jatuh Tempo: ${bill.name}`
-          : `⏰ H-3 Tagihan ${bill.name}`
-
-      const message = `Tagihan rutin jatuh tempo tgl ${dueInfo.targetDay} sebesar ${formatRupiahPlain(bill.amount)}. Buka aplikasi untuk bayar & catat otomatis.`
-
-      try {
-        await sendOneSignalPush({
-          appId: oneSignalAppId,
-          restApiKey: oneSignalRestKey,
-          externalIds: recipients,
-          title,
-          message,
-        })
-        sentCount += 1
-        details.push({
-          type: 'recurring_bill',
-          name: bill.name,
-          daysUntil: dueInfo.daysUntil,
-          targetMonth: dueInfo.targetMonth,
-          recipientsCount: recipients.length,
-          status: 'sent',
-        })
-      } catch (err) {
-        details.push({
-          type: 'recurring_bill',
-          name: bill.name,
-          status: 'error',
-          error: err?.message || 'Failed to send OneSignal notification',
-        })
-      }
+    if (expiredSubIds.length > 0) {
+      await supabase
+        .from('push_subscriptions')
+        .delete()
+        .in('id', Array.from(new Set(expiredSubIds)))
     }
 
     return res.status(200).json({
-      checkedAtWIB: `${wibDateStr} (${wibTimeStr} WIB)`,
-      sentCount,
-      details,
+      ok: true,
+      date: wibDateStr,
+      tomorrow: wibTomorrowStr,
+      usersChecked: userIds.length,
+      notificationsSent: totalSent,
+      expiredCleaned: expiredSubIds.length,
     })
   } catch (err) {
     return res.status(500).json({
-      checkedAtWIB: `${wibDateStr} (${wibTimeStr} WIB)`,
-      error: err?.message || 'Internal server error',
+      error: err?.message || 'Gagal menjalankan cron pengingat Web Push.',
     })
   }
 }
