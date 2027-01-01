@@ -183,6 +183,8 @@ export default function PlanningTab({
   const [coverAmount, setCoverAmount] = useState('')
   const [coverDate, setCoverDate] = useState(getTodayDateString())
   const [coverShowSurplus, setCoverShowSurplus] = useState(false)
+  const [coverSurplusMode, setCoverSurplusMode] = useState('personal') // 'personal' | 'titipan'
+  const [coverTitipanName, setCoverTitipanName] = useState('')
   const [isCoveringEvent, setIsCoveringEvent] = useState(false)
   const [expandedEventGroups, setExpandedEventGroups] = useState(() => new Set())
   const [creatingLinkGroupKey, setCreatingLinkGroupKey] = useState(null)
@@ -1458,6 +1460,8 @@ export default function PlanningTab({
     setCoverAmount(String(Math.round(group.totalRemaining || 0)))
     setCoverDate(getTodayDateString())
     setCoverShowSurplus(false)
+    setCoverSurplusMode('personal')
+    setCoverTitipanName(`Kas Sisa — ${group.title}`)
   }
 
   const handleConfirmCoverEventRemaining = async (e) => {
@@ -1578,10 +1582,39 @@ export default function PlanningTab({
           .eq('id', coveringEventGroup.sharedEventId)
       }
 
+      const surplusAmt = Math.max(
+        0,
+        numericCover - (Number(coveringEventGroup.totalRemaining) || 0),
+      )
+      const shouldCreateTitipan =
+        surplusAmt > 0 && coverSurplusMode === 'titipan'
+
+      if (shouldCreateTitipan) {
+        const targetWalletName =
+          wallets.find((w) => w.id === coverWalletId)?.name || 'Dompet'
+        const titipanTitle =
+          coverTitipanName.trim() || `Kas Sisa — ${coveringEventGroup.title}`
+        const { error: titipanErr } = await supabase.from('debts').insert({
+          user_id: userId,
+          type: 'hutang',
+          person_name: titipanTitle,
+          amount: surplusAmt,
+          paid_amount: 0,
+          source_wallet_id: null,
+          shared_event_id: null,
+          description: `Dana titipan surplus dari acara "${coveringEventGroup.title}" (kelebihan cover oleh ${payerName}). Tersimpan di ${targetWalletName}.`,
+          status: 'unpaid',
+          ...getWorkspaceFields(activeWorkspace),
+        })
+        if (titipanErr) throw titipanErr
+      }
+
       onFinanceChanged?.()
       setCoveringEventGroup(null)
       showToast(
-        `Sisa acara "${coveringEventGroup.title}" (${formatRupiah(numericCover)}) di-cover oleh ${payerName} — Lunas 100%!`,
+        shouldCreateTitipan
+          ? `Acara lunas! Surplus ${formatRupiah(surplusAmt)} dicatat sebagai Dana Titipan.`
+          : `Sisa acara "${coveringEventGroup.title}" (${formatRupiah(numericCover)}) di-cover oleh ${payerName} — Lunas 100%!`,
       )
       await fetchPlanningData()
     } catch (err) {
@@ -3691,28 +3724,105 @@ export default function PlanningTab({
                   </p>
                 )}
                 {Number(coverAmount) >
-                  (Number(coveringEventGroup.totalRemaining) || 0) && (
-                  <div className="mt-2.5 space-y-2 rounded-xl border border-emerald-200/80 bg-emerald-50/70 p-2.5 dark:border-emerald-500/30 dark:bg-emerald-500/10">
-                    <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300">
-                      Kelebihan / Surplus: +
-                      {formatRupiah(
-                        Number(coverAmount) -
-                          (Number(coveringEventGroup.totalRemaining) || 0),
-                      )}
-                    </p>
-                    <label className="flex cursor-pointer items-center gap-2 text-[11px] font-medium text-emerald-900 dark:text-emerald-200">
-                      <input
-                        type="checkbox"
-                        checked={coverShowSurplus}
-                        onChange={(e) => setCoverShowSurplus(e.target.checked)}
-                        className="h-3.5 w-3.5 rounded border-slate-300 accent-emerald-600"
-                      />
-                      <span>
-                        Tampilkan surplus di Link Publik &amp; Rekap WA
-                      </span>
-                    </label>
-                  </div>
-                )}
+                  (Number(coveringEventGroup.totalRemaining) || 0) &&
+                  (() => {
+                    const liveSurplus =
+                      Number(coverAmount) -
+                      (Number(coveringEventGroup.totalRemaining) || 0)
+                    return (
+                      <div className="mt-2.5 space-y-2.5 rounded-2xl border border-emerald-200/80 bg-emerald-50/70 p-3 dark:border-emerald-500/30 dark:bg-emerald-500/10">
+                        <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300">
+                          Kelebihan / Surplus: +{formatRupiah(liveSurplus)}
+                        </p>
+
+                        <div className="space-y-2">
+                          <label
+                            className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-2.5 transition ${
+                              coverSurplusMode === 'personal'
+                                ? 'border-emerald-500 bg-white dark:border-emerald-400 dark:bg-slate-900'
+                                : 'border-emerald-200/70 bg-white/60 dark:border-slate-700 dark:bg-slate-900/50'
+                            }`}
+                          >
+                            <input
+                              type="radio"
+                              name="coverSurplusMode"
+                              value="personal"
+                              checked={coverSurplusMode === 'personal'}
+                              onChange={() => setCoverSurplusMode('personal')}
+                              className="mt-0.5 h-3.5 w-3.5 accent-emerald-600"
+                            />
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-slate-900 dark:text-white">
+                                Masuk Saldo Pribadi
+                              </p>
+                              <p className="mt-0.5 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+                                Seluruh nominal masuk ke dompet tujuan tanpa
+                                catatan tambahan.
+                              </p>
+                            </div>
+                          </label>
+
+                          <label
+                            className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-2.5 transition ${
+                              coverSurplusMode === 'titipan'
+                                ? 'border-emerald-500 bg-white dark:border-emerald-400 dark:bg-slate-900'
+                                : 'border-emerald-200/70 bg-white/60 dark:border-slate-700 dark:bg-slate-900/50'
+                            }`}
+                          >
+                            <input
+                              type="radio"
+                              name="coverSurplusMode"
+                              value="titipan"
+                              checked={coverSurplusMode === 'titipan'}
+                              onChange={() => setCoverSurplusMode('titipan')}
+                              className="mt-0.5 h-3.5 w-3.5 accent-emerald-600"
+                            />
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-slate-900 dark:text-white">
+                                Simpan sebagai Dana Titipan / Kas Acara
+                              </p>
+                              <p className="mt-0.5 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+                                Saldo dompet tetap tercatat penuh sesuai mutasi
+                                bank, dan sisa {formatRupiah(liveSurplus)}{' '}
+                                otomatis dicatat sebagai Utang / Dana Titipan.
+                              </p>
+                            </div>
+                          </label>
+                        </div>
+
+                        {coverSurplusMode === 'titipan' && (
+                          <div>
+                            <label className="mb-1 block text-[11px] font-semibold text-emerald-800 dark:text-emerald-300">
+                              Nama Kas / Titipan
+                            </label>
+                            <input
+                              type="text"
+                              value={coverTitipanName}
+                              onChange={(e) =>
+                                setCoverTitipanName(e.target.value)
+                              }
+                              placeholder={`Kas Sisa — ${coveringEventGroup.title}`}
+                              className="w-full rounded-xl border border-emerald-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-emerald-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                            />
+                          </div>
+                        )}
+
+                        <label className="flex cursor-pointer items-center gap-2 border-t border-emerald-200/70 pt-2 text-[11px] font-medium text-emerald-900 dark:border-emerald-500/20 dark:text-emerald-200">
+                          <input
+                            type="checkbox"
+                            checked={coverShowSurplus}
+                            onChange={(e) =>
+                              setCoverShowSurplus(e.target.checked)
+                            }
+                            className="h-3.5 w-3.5 rounded border-slate-300 accent-emerald-600"
+                          />
+                          <span>
+                            Tampilkan surplus di Link Publik &amp; Rekap WA
+                          </span>
+                        </label>
+                      </div>
+                    )
+                  })()}
               </div>
 
               <div className="grid grid-cols-2 gap-3">
