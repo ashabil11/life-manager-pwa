@@ -67,6 +67,8 @@ export default function TransactionModal({
   const [subCatError, setSubCatError] = useState('')
   const [txDate, setTxDate] = useState(getTodayDateString())
   const [txDescription, setTxDescription] = useState('')
+  const [isReimburse, setIsReimburse] = useState(false)
+  const [reimbursePerson, setReimbursePerson] = useState('')
   const [txEventTag, setTxEventTag] = useState('')
   const [existingEventTags, setExistingEventTags] = useState([])
   const [txItems, setTxItems] = useState([])
@@ -628,13 +630,22 @@ export default function TransactionModal({
 
       if (list.length === 1) {
         const item = list[0]
-        const nextType =
-          item.type === 'income'
+        const detectedReimburse =
+          item.intent === 'reimburse' || item.is_reimburse === true
+        const nextType = detectedReimburse
+          ? 'expense'
+          : item.type === 'income'
             ? 'income'
             : item.type === 'transfer'
               ? 'transfer'
               : 'expense'
         setTxType(nextType)
+        setIsReimburse(detectedReimburse)
+        setReimbursePerson(
+          detectedReimburse
+            ? item.reimburse_person || item.person_name || ''
+            : '',
+        )
         setTxAmount(String(Math.round(Number(item.amount) || 0)))
         const catId =
           item.category_id || resolveCategoryId(item.category, nextType)
@@ -888,6 +899,17 @@ export default function TransactionModal({
         receiptUrl = publicUrlData?.publicUrl || null
       }
 
+      if (isReimburse && !isEditMode && !reimbursePerson.trim()) {
+        throw new Error(
+          'Isi nama orang ("Ditagihkan ke") untuk mode Talangan / Reimburse.',
+        )
+      }
+
+      const finalDescription =
+        isReimburse && !isEditMode
+          ? `Talangan (${reimbursePerson.trim()}): ${txDescription.trim() || 'Talangan'}`
+          : txDescription.trim() || null
+
       const payload =
         txType === 'transfer'
           ? {
@@ -912,7 +934,7 @@ export default function TransactionModal({
               type: txType,
               amount: numericAmount,
               transaction_date: txDate || getTodayDateString(),
-              description: txDescription.trim() || null,
+              description: finalDescription,
               event_tag: txEventTag.trim() || null,
               items_json: (() => {
                 const cleaned = txItems
@@ -928,7 +950,7 @@ export default function TransactionModal({
                       amount: Number.isNaN(numAmt) ? 0 : numAmt,
                     }
                   })
-                  .filter((it) => it.name && it.amount !== 0)
+                  .filter((it) => it.name)
                 return cleaned.length > 0 ? cleaned : null
               })(),
               receipt_url: receiptUrl,
@@ -953,6 +975,23 @@ export default function TransactionModal({
         .select('id')
         .single()
       if (error) throw error
+
+      // Jika Mode Reimburse / Talangan aktif, otomatis buat catatan Piutang di tabel debts
+      if (isReimburse && reimbursePerson.trim()) {
+        const { error: reimburseDebtErr } = await supabase.from('debts').insert({
+          user_id: userId,
+          type: 'piutang',
+          person_name: reimbursePerson.trim(),
+          amount: numericAmount,
+          paid_amount: 0,
+          source_wallet_id: txWalletId || null,
+          description: `Talangan: ${txDescription.trim() || 'Talangan'}`,
+          due_date: null,
+          status: 'unpaid',
+          ...getWorkspaceFields(activeWorkspace),
+        })
+        if (reimburseDebtErr) throw reimburseDebtErr
+      }
 
       // Jika Patungan / Split Bill aktif pada Pengeluaran, otomatis catat piutang ke tabel debts
       if (txType === 'expense' && isSplitBill) {
@@ -1052,43 +1091,88 @@ export default function TransactionModal({
               </div>
             )}
 
-            {/* Toggle 3 Tipe: Pengeluaran / Pemasukan / Transfer */}
-            <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-slate-100 p-1">
+            {/* Toggle 4 Tipe: Pengeluaran / Talangan / Pemasukan / Transfer */}
+            <div className="grid grid-cols-4 gap-1 rounded-xl bg-slate-100 p-1 dark:bg-slate-800">
               <button
                 type="button"
-                onClick={() => handleTypeChange('expense')}
-                className={`rounded-lg py-2 text-xs font-semibold transition ${
-                  txType === 'expense'
+                onClick={() => {
+                  setIsReimburse(false)
+                  handleTypeChange('expense')
+                }}
+                className={`rounded-lg py-2 text-[11px] font-semibold transition ${
+                  txType === 'expense' && !isReimburse
                     ? 'bg-rose-600 text-white shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
                 }`}
               >
-                Pengeluaran
+                Keluar
               </button>
               <button
                 type="button"
-                onClick={() => handleTypeChange('income')}
-                className={`rounded-lg py-2 text-xs font-semibold transition ${
+                onClick={() => {
+                  setIsReimburse(true)
+                  handleTypeChange('expense')
+                }}
+                className={`rounded-lg py-2 text-[11px] font-semibold transition ${
+                  txType === 'expense' && isReimburse
+                    ? 'bg-amber-600 text-white shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
+                }`}
+              >
+                Talangan
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsReimburse(false)
+                  handleTypeChange('income')
+                }}
+                className={`rounded-lg py-2 text-[11px] font-semibold transition ${
                   txType === 'income'
                     ? 'bg-emerald-600 text-white shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
                 }`}
               >
-                Pemasukan
+                Masuk
               </button>
               <button
                 type="button"
-                onClick={() => handleTypeChange('transfer')}
-                className={`inline-flex items-center justify-center gap-1 rounded-lg py-2 text-xs font-semibold transition ${
+                onClick={() => {
+                  setIsReimburse(false)
+                  handleTypeChange('transfer')
+                }}
+                className={`inline-flex items-center justify-center gap-1 rounded-lg py-2 text-[11px] font-semibold transition ${
                   txType === 'transfer'
                     ? 'bg-sky-600 text-white shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
                 }`}
               >
                 <ArrowLeftRight className="h-3 w-3" />
                 <span>Transfer</span>
               </button>
             </div>
+
+            {/* Input Nama Orang khusus Mode Talangan / Reimburse */}
+            {isReimburse && !isEditMode && (
+              <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3 dark:border-amber-500/30 dark:bg-amber-500/10">
+                <label className="mb-1 block text-xs font-bold text-amber-800 dark:text-amber-300">
+                  Ditagihkan ke / Nama Orang{' '}
+                  <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={reimbursePerson}
+                  onChange={(e) => setReimbursePerson(e.target.value)}
+                  placeholder="Contoh: Andi, Budi, Ibu"
+                  className="w-full rounded-xl border border-amber-200 bg-white px-3 py-2 text-xs font-semibold text-slate-900 focus:border-amber-500 focus:outline-none dark:border-amber-500/30 dark:bg-slate-900 dark:text-slate-100"
+                />
+                <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-300/80">
+                  Otomatis potong saldo dompet sumber &amp; buat catatan Piutang
+                  di menu Utang/Piutang.
+                </p>
+              </div>
+            )}
 
             {/* Tombol Scan Struk (AI): Kamera Belakang & Galeri */}
             {txType !== 'transfer' && (
