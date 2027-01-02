@@ -48,12 +48,82 @@ export default function TransactionModal({
   onTransactionCreated,
 }) {
   const isEditMode = Boolean(editingTransaction?.id)
-  const { activeWorkspace } = useWorkspace()
+  const { activeWorkspace, workspaces } = useWorkspace()
   const [wallets, setWallets] = useState(externalWallets || [])
   const [categories, setCategories] = useState(externalCategories || [])
   const [walletBalances, setWalletBalances] = useState(() => new Map())
+  const [otherSpaceWalletGroups, setOtherSpaceWalletGroups] = useState([])
+  const [activeUnpaidDebts, setActiveUnpaidDebts] = useState([])
+  const [transferPayDebt, setTransferPayDebt] = useState(false)
+  const [transferDebtId, setTransferDebtId] = useState('')
+  const [transferDebtAmount, setTransferDebtAmount] = useState('')
   const [showLargeTxConfirm, setShowLargeTxConfirm] = useState(false)
   const [isLoadingMeta, setIsLoadingMeta] = useState(false)
+
+  useEffect(() => {
+    if (!isOpen || !supabase || !userId) return
+    setTransferPayDebt(false)
+    setTransferDebtId('')
+    setTransferDebtAmount('')
+
+    // Fetch utang aktif belum lunas di ruang saat ini
+    applyWorkspaceScope(
+      supabase
+        .from('debts')
+        .select(
+          'id, person_name, amount, paid_amount, description, status, workspace_id, linked_debt_id',
+        )
+        .eq('type', 'hutang')
+        .neq('status', 'paid')
+        .order('created_at', { ascending: false }),
+      userId,
+      activeWorkspace,
+    ).then(({ data }) => {
+      setActiveUnpaidDebts(data || [])
+    })
+
+    // Fetch dompet dari ruang lain yang bisa diakses user (patuh RLS)
+    const tasks = []
+    if (activeWorkspace?.id) {
+      tasks.push(
+        supabase
+          .from('wallets')
+          .select('id, name, icon, workspace_id, is_archived')
+          .is('workspace_id', null)
+          .eq('user_id', userId)
+          .order('created_at', { ascending: true })
+          .then(({ data }) => ({
+            spaceId: null,
+            spaceName: 'Ruang Pribadi',
+            wallets: (data || []).filter((w) => !w.is_archived),
+          })),
+      )
+    }
+    ;(workspaces || []).forEach((ws) => {
+      if (ws.id === activeWorkspace?.id) return
+      tasks.push(
+        supabase
+          .from('wallets')
+          .select('id, name, icon, workspace_id, is_archived')
+          .eq('workspace_id', ws.id)
+          .order('created_at', { ascending: true })
+          .then(({ data }) => ({
+            spaceId: ws.id,
+            spaceName: ws.name,
+            displayName: ws.display_name || null,
+            wallets: (data || []).filter((w) => !w.is_archived),
+          })),
+      )
+    })
+
+    if (tasks.length === 0) {
+      setOtherSpaceWalletGroups([])
+    } else {
+      Promise.all(tasks).then((groups) => {
+        setOtherSpaceWalletGroups(groups.filter((g) => g.wallets.length > 0))
+      })
+    }
+  }, [isOpen, userId, activeWorkspace, workspaces])
 
   const [txType, setTxType] = useState('expense')
   const [txAmount, setTxAmount] = useState('')
@@ -969,6 +1039,178 @@ export default function TransactionModal({
         return
       }
 
+      // ==================== TRANSFER (SAMA RUANG / LINTAS RUANG + CICIL UTANG) ====================
+      if (txType === 'transfer' && !isEditMode) {
+        const destGroup = otherSpaceWalletGroups.find((g) =>
+          g.wallets.some((w) => w.id === txDestWalletId),
+        )
+        const destWallet = destGroup
+          ? destGroup.wallets.find((w) => w.id === txDestWalletId)
+          : wallets.find((w) => w.id === txDestWalletId)
+        const srcWallet = wallets.find((w) => w.id === txWalletId)
+
+        if (!destWallet) {
+          throw new Error('Dompet tujuan tidak ditemukan.')
+        }
+
+        let selectedDebt = null
+        let debtPayAmt = 0
+        if (transferPayDebt) {
+          selectedDebt = activeUnpaidDebts.find((d) => d.id === transferDebtId)
+          if (!selectedDebt) {
+            throw new Error('Pilih catatan utang yang ingin dicicil.')
+          }
+          const remainingDebt = Math.max(
+            0,
+            (Number(selectedDebt.amount) || 0) -
+              (Number(selectedDebt.paid_amount) || 0),
+          )
+          debtPayAmt = Number(transferDebtAmount) || 0
+          if (debtPayAmt <= 0) {
+            throw new Error('Nominal cicilan utang harus lebih dari 0.')
+          }
+          if (debtPayAmt > numericAmount) {
+            throw new Error(
+              'Nominal cicilan utang tidak boleh melebihi Nominal Total Transfer.',
+            )
+          }
+          if (debtPayAmt > remainingDebt) {
+            throw new Error(
+              `Nominal cicilan tidak boleh melebihi sisa utang (${formatRupiah(remainingDebt)}).`,
+            )
+          }
+        }
+
+        const regularTransferAmt = Math.max(0, numericAmount - debtPayAmt)
+        const debtDetailText =
+          transferPayDebt && selectedDebt
+            ? regularTransferAmt > 0
+              ? `Setor ${formatRupiah(regularTransferAmt)} + Cicil Utang (${selectedDebt.person_name}) ${formatRupiah(debtPayAmt)}`
+              : `Cicil Utang (${selectedDebt.person_name}) ${formatRupiah(debtPayAmt)}`
+            : ''
+        const userNote = txDescription.trim()
+        const extraSuffix = [userNote, debtDetailText]
+          .filter(Boolean)
+          .join(' • ')
+
+        let insertedTxId = null
+
+        if (destGroup) {
+          // 1. Transfer Lintas Ruang: 1 keluar di ruang asal + 1 masuk di ruang tujuan
+          const sourceSpaceLabel = activeWorkspace?.id
+            ? `Ruang Bersama (${activeWorkspace.name})`
+            : 'Ruang Pribadi'
+          const destSpaceLabel = destGroup.spaceId
+            ? `Ruang Bersama (${destGroup.spaceName})`
+            : 'Ruang Pribadi'
+
+          const outDesc = `Transfer ke ${destSpaceLabel} - ${destWallet.name}${extraSuffix ? ` • ${extraSuffix}` : ''}`
+          const inDesc = `Transfer dari ${sourceSpaceLabel} - ${srcWallet?.name || 'Dompet'}${extraSuffix ? ` • ${extraSuffix}` : ''}`
+
+          const { data: outTx, error: outErr } = await supabase
+            .from('transactions')
+            .insert({
+              user_id: userId,
+              wallet_id: txWalletId,
+              category_id: null,
+              type: 'expense',
+              amount: numericAmount,
+              transaction_date: txDate || getTodayDateString(),
+              description: outDesc,
+              receipt_url: receiptUrl,
+              ...getWorkspaceFields(activeWorkspace, true),
+            })
+            .select('id')
+            .single()
+          if (outErr) throw outErr
+          insertedTxId = outTx?.id || null
+
+          const { error: inErr } = await supabase.from('transactions').insert({
+            user_id: userId,
+            wallet_id: destWallet.id,
+            category_id: null,
+            type: 'income',
+            amount: numericAmount,
+            transaction_date: txDate || getTodayDateString(),
+            description: inDesc,
+            receipt_url: receiptUrl,
+            workspace_id: destGroup.spaceId || null,
+            created_by_name: destGroup.spaceId
+              ? destGroup.displayName || null
+              : null,
+          })
+          if (inErr) throw inErr
+        } else {
+          // 2. Transfer dalam Ruang yang Sama (normal)
+          const { data: sameTx, error: sameErr } = await supabase
+            .from('transactions')
+            .insert({
+              user_id: userId,
+              wallet_id: txWalletId,
+              category_id: null,
+              type: 'transfer',
+              amount: numericAmount,
+              transaction_date: txDate || getTodayDateString(),
+              description: encodeTransferDescription(
+                txDestWalletId,
+                extraSuffix || txDescription,
+              ),
+              receipt_url: receiptUrl,
+              ...getWorkspaceFields(activeWorkspace, true),
+            })
+            .select('id')
+            .single()
+          if (sameErr) throw sameErr
+          insertedTxId = sameTx?.id || null
+        }
+
+        // 3. Jika Sekaligus Cicil Utang aktif -> kurangi sisa utang TANPA potong dompet lagi
+        if (transferPayDebt && selectedDebt && debtPayAmt > 0) {
+          const nextPaid = (Number(selectedDebt.paid_amount) || 0) + debtPayAmt
+          const nextStatus =
+            nextPaid >= (Number(selectedDebt.amount) || 0) ? 'paid' : 'unpaid'
+
+          const { error: debtUpdErr } = await supabase
+            .from('debts')
+            .update({ paid_amount: nextPaid, status: nextStatus })
+            .eq('id', selectedDebt.id)
+          if (debtUpdErr) throw debtUpdErr
+
+          // Catat riwayat cicilan (best-effort)
+          try {
+            await supabase.from('debt_payments').insert({
+              debt_id: selectedDebt.id,
+              amount: debtPayAmt,
+              wallet_id: txWalletId,
+              transaction_id: insertedTxId,
+              payment_date: txDate || getTodayDateString(),
+              notes: destGroup
+                ? `Via Transfer Lintas Ruang ke ${destWallet.name}`
+                : `Via Transfer ke ${destWallet.name}`,
+            })
+          } catch {
+            // abaikan jika tabel debt_payments tidak tersedia
+          }
+        }
+
+        onTransactionCreated?.({
+          id: insertedTxId,
+          amount: numericAmount,
+          type: 'transfer',
+        })
+        onSaved?.(
+          destGroup
+            ? transferPayDebt
+              ? 'Transfer lintas ruang & cicilan utang berhasil dicatat!'
+              : 'Transfer lintas ruang berhasil dicatat!'
+            : transferPayDebt
+              ? 'Transfer & cicilan utang berhasil dicatat!'
+              : 'Transfer berhasil dicatat!',
+        )
+        onClose()
+        return
+      }
+
       const { data: insertedTx, error } = await supabase
         .from('transactions')
         .insert(payload)
@@ -1550,59 +1792,260 @@ export default function TransactionModal({
             })()}
 
             {txType === 'transfer' ? (
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-600">
-                    Dompet Asal
-                  </label>
-                  <div className="flex items-center gap-1.5">
-                    {(() => {
-                      const sel = wallets.find((w) => w.id === txWalletId)
-                      return sel ? (
-                        <WalletIcon icon={sel.icon} name={sel.name} size="sm" />
-                      ) : null
-                    })()}
-                    <select
-                      required
-                      value={txWalletId}
-                      onChange={(e) => setTxWalletId(e.target.value)}
-                      className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-medium text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
-                    >
-                      {wallets.map((w) => (
-                        <option key={w.id} value={w.id}>
-                          {w.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
+              (() => {
+                const allOtherWallets = otherSpaceWalletGroups.flatMap(
+                  (g) => g.wallets,
+                )
+                const destGroup = otherSpaceWalletGroups.find((g) =>
+                  g.wallets.some((w) => w.id === txDestWalletId),
+                )
+                const destWalletObj =
+                  wallets.find((w) => w.id === txDestWalletId) ||
+                  allOtherWallets.find((w) => w.id === txDestWalletId)
+                const sourceSpaceShort = activeWorkspace?.id
+                  ? activeWorkspace.name
+                  : 'Pribadi'
+                const destSpaceShort = destGroup
+                  ? destGroup.spaceId
+                    ? `Ruang Bersama: ${destGroup.spaceName}`
+                    : 'Ruang Pribadi'
+                  : null
 
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-600">
-                    Dompet Tujuan
-                  </label>
-                  <div className="flex items-center gap-1.5">
-                    {(() => {
-                      const sel = wallets.find((w) => w.id === txDestWalletId)
-                      return sel ? (
-                        <WalletIcon icon={sel.icon} name={sel.name} size="sm" />
-                      ) : null
-                    })()}
-                    <select
-                      required
-                      value={txDestWalletId}
-                      onChange={(e) => setTxDestWalletId(e.target.value)}
-                      className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-medium text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
-                    >
-                      {wallets.map((w) => (
-                        <option key={w.id} value={w.id}>
-                          {w.name}
-                        </option>
-                      ))}
-                    </select>
+                const selectedDebtObj = activeUnpaidDebts.find(
+                  (d) => d.id === transferDebtId,
+                )
+                const selectedDebtRemaining = selectedDebtObj
+                  ? Math.max(
+                      0,
+                      (Number(selectedDebtObj.amount) || 0) -
+                        (Number(selectedDebtObj.paid_amount) || 0),
+                    )
+                  : 0
+                const totalTxNum = Number(txAmount) || 0
+                const debtPayNum = Number(transferDebtAmount) || 0
+                const regularTransferNum = Math.max(0, totalTxNum - debtPayNum)
+
+                return (
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                          Dompet Asal
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          {(() => {
+                            const sel = wallets.find((w) => w.id === txWalletId)
+                            return sel ? (
+                              <WalletIcon
+                                icon={sel.icon}
+                                name={sel.name}
+                                size="sm"
+                              />
+                            ) : null
+                          })()}
+                          <select
+                            required
+                            value={txWalletId}
+                            onChange={(e) => setTxWalletId(e.target.value)}
+                            className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-medium text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                          >
+                            {wallets.map((w) => (
+                              <option key={w.id} value={w.id}>
+                                {w.name}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                          Dompet Tujuan
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          {destWalletObj ? (
+                            <WalletIcon
+                              icon={destWalletObj.icon}
+                              name={destWalletObj.name}
+                              size="sm"
+                            />
+                          ) : null}
+                          <select
+                            required
+                            value={txDestWalletId}
+                            onChange={(e) => setTxDestWalletId(e.target.value)}
+                            className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-medium text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                          >
+                            <optgroup
+                              label={
+                                activeWorkspace?.id
+                                  ? `Dompet di ${activeWorkspace.name}`
+                                  : 'Dompet di Ruang Saat Ini (Pribadi)'
+                              }
+                            >
+                              {wallets
+                                .filter((w) => w.id !== txWalletId)
+                                .map((w) => (
+                                  <option key={w.id} value={w.id}>
+                                    {w.name}
+                                  </option>
+                                ))}
+                            </optgroup>
+                            {otherSpaceWalletGroups.map((group) => (
+                              <optgroup
+                                key={group.spaceId || 'personal'}
+                                label={
+                                  group.spaceId
+                                    ? `Ruang Bersama: ${group.spaceName}`
+                                    : 'Ruang Pribadi'
+                                }
+                              >
+                                {group.wallets.map((w) => (
+                                  <option key={w.id} value={w.id}>
+                                    {w.name}
+                                  </option>
+                                ))}
+                              </optgroup>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Badge Transfer Lintas Ruang */}
+                    {destGroup && (
+                      <div className="flex items-center gap-2 rounded-xl border border-indigo-200/80 bg-indigo-50/70 px-3 py-2 text-[11px] font-semibold text-indigo-800 dark:border-indigo-500/30 dark:bg-indigo-500/15 dark:text-indigo-200">
+                        <ArrowLeftRight className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                        <span>
+                          Transfer Lintas Ruang ({sourceSpaceShort} &rarr;{' '}
+                          {destSpaceShort})
+                        </span>
+                      </div>
+                    )}
+
+                    {/* Opsi Sekaligus Potong / Cicil Catatan Utang */}
+                    {!isEditMode && activeUnpaidDebts.length > 0 && (
+                      <div className="rounded-2xl border border-amber-200/80 bg-amber-50/50 p-3 dark:border-amber-500/30 dark:bg-amber-500/10">
+                        <label className="flex cursor-pointer items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-slate-900 dark:text-amber-200">
+                            Sekaligus potong/cicil catatan Utang
+                          </span>
+                          <input
+                            type="checkbox"
+                            checked={transferPayDebt}
+                            onChange={(e) => {
+                              const checked = e.target.checked
+                              setTransferPayDebt(checked)
+                              if (checked && !transferDebtId && activeUnpaidDebts[0]) {
+                                const first = activeUnpaidDebts[0]
+                                const rem = Math.max(
+                                  0,
+                                  (Number(first.amount) || 0) -
+                                    (Number(first.paid_amount) || 0),
+                                )
+                                setTransferDebtId(first.id)
+                                const defaultPay =
+                                  totalTxNum > 0
+                                    ? Math.min(totalTxNum, rem)
+                                    : rem
+                                setTransferDebtAmount(
+                                  defaultPay > 0 ? String(defaultPay) : '',
+                                )
+                              }
+                            }}
+                            className="h-4 w-4 rounded border-slate-300 accent-amber-600"
+                          />
+                        </label>
+
+                        {transferPayDebt && (
+                          <div className="mt-3 space-y-2.5 border-t border-amber-200/60 pt-2.5 dark:border-amber-500/20">
+                            <div>
+                              <label className="mb-1 block text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                                Pilih Catatan Utang Aktif
+                              </label>
+                              <select
+                                required
+                                value={transferDebtId}
+                                onChange={(e) => {
+                                  const nextId = e.target.value
+                                  setTransferDebtId(nextId)
+                                  const found = activeUnpaidDebts.find(
+                                    (d) => d.id === nextId,
+                                  )
+                                  if (found) {
+                                    const rem = Math.max(
+                                      0,
+                                      (Number(found.amount) || 0) -
+                                        (Number(found.paid_amount) || 0),
+                                    )
+                                    const defaultPay =
+                                      totalTxNum > 0
+                                        ? Math.min(totalTxNum, rem)
+                                        : rem
+                                    setTransferDebtAmount(
+                                      defaultPay > 0 ? String(defaultPay) : '',
+                                    )
+                                  }
+                                }}
+                                className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-900 focus:border-amber-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                              >
+                                <option value="">Pilih Utang...</option>
+                                {activeUnpaidDebts.map((d) => {
+                                  const rem = Math.max(
+                                    0,
+                                    (Number(d.amount) || 0) -
+                                      (Number(d.paid_amount) || 0),
+                                  )
+                                  return (
+                                    <option key={d.id} value={d.id}>
+                                      {d.person_name} — Sisa {formatRupiah(rem)}
+                                    </option>
+                                  )
+                                })}
+                              </select>
+                            </div>
+
+                            <div>
+                              <div className="mb-1 flex items-center justify-between gap-2">
+                                <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                                  Nominal Cicilan Utang
+                                </label>
+                                {selectedDebtObj && (
+                                  <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                                    Maks: {formatRupiah(selectedDebtRemaining)}
+                                  </span>
+                                )}
+                              </div>
+                              <CurrencyInput
+                                required
+                                value={transferDebtAmount}
+                                onChange={(val) => setTransferDebtAmount(val)}
+                                placeholder="Rp. 500.000"
+                                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-900 focus:border-amber-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                              />
+                            </div>
+
+                            {debtPayNum > 0 &&
+                              totalTxNum > 0 &&
+                              debtPayNum < totalTxNum && (
+                                <div className="rounded-xl bg-white/80 px-3 py-2 text-[11px] font-medium text-slate-700 dark:bg-slate-900/70 dark:text-slate-200">
+                                  <strong>Rincian:</strong> Setor/Transfer Biasa{' '}
+                                  <span className="font-bold text-emerald-700 dark:text-emerald-300">
+                                    {formatRupiah(regularTransferNum)}
+                                  </span>{' '}
+                                  + Cicilan Utang{' '}
+                                  <span className="font-bold text-amber-700 dark:text-amber-300">
+                                    {formatRupiah(debtPayNum)}
+                                  </span>
+                                </div>
+                              )}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
-                </div>
-              </div>
+                )
+              })()
             ) : (
               <div className="grid grid-cols-2 gap-3">
                 <div>
