@@ -32,6 +32,7 @@ import {
 import { ensureDefaultCategories } from '../lib/defaultCategories'
 import { markPickerActive } from '../lib/security'
 import { supabase } from '../lib/supabase'
+import CurrencyInput from './CurrencyInput'
 import WalletIcon from './WalletIcon'
 
 export default function TransactionModal({
@@ -1228,24 +1229,13 @@ export default function TransactionModal({
               <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
                 Nominal (Rp)
               </label>
-              <input
-                type="text"
-                inputMode="numeric"
-                autoComplete="off"
+              <CurrencyInput
                 required
-                value={formatNumberInput(txAmount)}
-                onChange={(e) => {
-                  const rawDigits = e.target.value.replace(/\D/g, '')
-                  setTxAmount(rawDigits)
-                }}
-                placeholder="Contoh: 200.000"
+                value={txAmount}
+                onChange={(val) => setTxAmount(val)}
+                placeholder="Rp. 200.000"
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
               />
-              {Number(txAmount) > 0 && (
-                <p className="mt-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
-                  Terbaca: {terbilangRupiah(Number(txAmount))}
-                </p>
-              )}
             </div>
 
             {txType === 'transfer' ? (

@@ -31,6 +31,7 @@ import {
   useWorkspace,
 } from '../context/WorkspaceContext'
 import { supabase } from '../lib/supabase'
+import CurrencyInput from './CurrencyInput'
 import SubscriptionIcon, {
   SUBSCRIPTION_ICON_CATEGORIES,
   SUBSCRIPTION_ICON_PRESETS,
@@ -1730,14 +1731,12 @@ export default function SharedSubscriptionsSection({
                   <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
                     Total Biaya Bulanan (Rp)
                   </label>
-                  <input
-                    type="number"
-                    min="1"
+                  <CurrencyInput
                     required
                     value={subTotalCost}
-                    onChange={(e) => setSubTotalCost(e.target.value)}
-                    placeholder="140000"
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:border-slate-900 focus:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                    onChange={(val) => setSubTotalCost(val)}
+                    placeholder="Rp. 140.000"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 outline-none focus:border-slate-900 focus:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                   />
                 </div>
                 <div>
@@ -2402,16 +2401,10 @@ export default function SharedSubscriptionsSection({
                         <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-300">
                           Nominal (Rp)
                         </label>
-                        <input
-                          type="text"
-                          inputMode="numeric"
+                        <CurrencyInput
                           required
-                          value={formatNumberInput(markPaidAmount)}
-                          onChange={(e) =>
-                            setMarkPaidAmount(
-                              e.target.value.replace(/\D/g, ''),
-                            )
-                          }
+                          value={markPaidAmount}
+                          onChange={(val) => setMarkPaidAmount(val)}
                           className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm font-semibold text-slate-900 outline-none focus:border-slate-900 focus:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                         />
                       </div>

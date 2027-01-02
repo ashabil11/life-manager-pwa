@@ -22,6 +22,7 @@ import {
 } from '../lib/format'
 import { buildGoogleCalendarUrl, downloadIcsFile } from '../lib/icsExport'
 import { supabase } from '../lib/supabase'
+import CurrencyInput from './CurrencyInput'
 
 export default function ServiceTab({ userId }) {
   const [schedules, setSchedules] = useState([])
@@ -781,14 +782,11 @@ export default function ServiceTab({ userId }) {
                   <label className="mb-1 block text-xs font-semibold text-slate-600">
                     Biaya (Rp)
                   </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="any"
+                  <CurrencyInput
                     value={logCost}
-                    onChange={(e) => setLogCost(e.target.value)}
-                    placeholder="0"
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
+                    onChange={(val) => setLogCost(val)}
+                    placeholder="Rp. 0"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                   />
                 </div>
                 <div>

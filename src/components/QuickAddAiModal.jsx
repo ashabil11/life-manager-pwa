@@ -31,6 +31,7 @@ import {
 } from '../lib/format'
 import { supabase } from '../lib/supabase'
 import { AiHelpModal, AiRulesModal } from './AiRulesAndHelpModals'
+import CurrencyInput from './CurrencyInput'
 
 function detectSupportedAudioMime() {
   if (typeof window === 'undefined' || typeof MediaRecorder === 'undefined') {
@@ -973,22 +974,14 @@ export default function QuickAddAiModal({
                             <label className="mb-0.5 block text-[10px] font-semibold text-slate-600 dark:text-slate-400">
                               Nominal (Rp)
                             </label>
-                            <input
-                              type="text"
-                              inputMode="numeric"
-                              value={formatNumberInput(item.amount)}
-                              onChange={(e) =>
-                                updateItem(item._key, {
-                                  amount: e.target.value.replace(/\D/g, ''),
-                                })
+                            <CurrencyInput
+                              value={item.amount}
+                              onChange={(val) =>
+                                updateItem(item._key, { amount: val })
                               }
                               className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                              terbilangClassName="mt-0.5 truncate text-[10px] text-emerald-700 dark:text-emerald-400"
                             />
-                            {Number(item.amount) > 0 && (
-                              <p className="mt-0.5 truncate text-[10px] text-emerald-700 dark:text-emerald-400">
-                                {terbilangRupiah(Number(item.amount))}
-                              </p>
-                            )}
                           </div>
                           <div>
                             <label className="mb-0.5 block text-[10px] font-semibold text-slate-600 dark:text-slate-400">
@@ -1168,16 +1161,13 @@ export default function QuickAddAiModal({
                             <label className="mb-0.5 block text-[10px] font-semibold text-slate-600 dark:text-slate-400">
                               Nominal (Rp)
                             </label>
-                            <input
-                              type="text"
-                              inputMode="numeric"
-                              value={formatNumberInput(item.amount)}
-                              onChange={(e) =>
-                                updateItem(item._key, {
-                                  amount: e.target.value.replace(/\D/g, ''),
-                                })
+                            <CurrencyInput
+                              value={item.amount}
+                              onChange={(val) =>
+                                updateItem(item._key, { amount: val })
                               }
                               className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                              terbilangClassName="mt-0.5 truncate text-[10px] text-emerald-700 dark:text-emerald-400"
                             />
                           </div>
                         </div>

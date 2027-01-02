@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import { getWorkspaceFields } from '../context/WorkspaceContext'
 import { formatNumberInput, formatRupiah } from '../lib/format'
+import CurrencyInput from './CurrencyInput'
 import { supabase } from '../lib/supabase'
 
 function compressImageToDataUrl(file, maxWidth = 1280, quality = 0.75) {
@@ -470,25 +471,21 @@ export default function SplitBillItemModal({
                       placeholder={`Menu / Item ${idx + 1}`}
                       className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                     />
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={formatNumberInput(item.price)}
-                      onChange={(e) =>
-                        setItems((prev) =>
-                          prev.map((it) =>
-                            it.id === item.id
-                              ? {
-                                  ...it,
-                                  price: e.target.value.replace(/\D/g, ''),
-                                }
-                              : it,
-                          ),
-                        )
-                      }
-                      placeholder="Harga (Rp)"
-                      className="w-26 shrink-0 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-right text-xs font-semibold text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                    />
+                    <div className="w-28 shrink-0">
+                      <CurrencyInput
+                        value={item.price}
+                        showTerbilang={false}
+                        onChange={(val) =>
+                          setItems((prev) =>
+                            prev.map((it) =>
+                              it.id === item.id ? { ...it, price: val } : it,
+                            ),
+                          )
+                        }
+                        placeholder="Rp. 0"
+                        className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-right text-xs font-semibold text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                      />
+                    </div>
                     <button
                       type="button"
                       onClick={() =>
@@ -532,12 +529,11 @@ export default function SplitBillItemModal({
               <label className="mb-1 block text-[10px] font-semibold text-slate-500 dark:text-slate-400">
                 Pajak / PB1 (Rp)
               </label>
-              <input
-                type="text"
-                inputMode="numeric"
-                value={formatNumberInput(taxAmount)}
-                onChange={(e) => setTaxAmount(e.target.value.replace(/\D/g, ''))}
-                placeholder="0"
+              <CurrencyInput
+                value={taxAmount}
+                showTerbilang={false}
+                onChange={(val) => setTaxAmount(val)}
+                placeholder="Rp. 0"
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
               />
             </div>
@@ -545,14 +541,11 @@ export default function SplitBillItemModal({
               <label className="mb-1 block text-[10px] font-semibold text-slate-500 dark:text-slate-400">
                 Service (Rp)
               </label>
-              <input
-                type="text"
-                inputMode="numeric"
-                value={formatNumberInput(serviceAmount)}
-                onChange={(e) =>
-                  setServiceAmount(e.target.value.replace(/\D/g, ''))
-                }
-                placeholder="0"
+              <CurrencyInput
+                value={serviceAmount}
+                showTerbilang={false}
+                onChange={(val) => setServiceAmount(val)}
+                placeholder="Rp. 0"
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
               />
             </div>
@@ -560,14 +553,11 @@ export default function SplitBillItemModal({
               <label className="mb-1 block text-[10px] font-semibold text-slate-500 dark:text-slate-400">
                 Ongkir (Rp)
               </label>
-              <input
-                type="text"
-                inputMode="numeric"
-                value={formatNumberInput(deliveryAmount)}
-                onChange={(e) =>
-                  setDeliveryAmount(e.target.value.replace(/\D/g, ''))
-                }
-                placeholder="0"
+              <CurrencyInput
+                value={deliveryAmount}
+                showTerbilang={false}
+                onChange={(val) => setDeliveryAmount(val)}
+                placeholder="Rp. 0"
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
               />
             </div>
@@ -575,14 +565,11 @@ export default function SplitBillItemModal({
               <label className="mb-1 block text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
                 Diskon/Voucher
               </label>
-              <input
-                type="text"
-                inputMode="numeric"
-                value={formatNumberInput(discountAmount)}
-                onChange={(e) =>
-                  setDiscountAmount(e.target.value.replace(/\D/g, ''))
-                }
-                placeholder="0"
+              <CurrencyInput
+                value={discountAmount}
+                showTerbilang={false}
+                onChange={(val) => setDiscountAmount(val)}
+                placeholder="Rp. 0"
                 className="w-full rounded-xl border border-emerald-200 bg-emerald-50/50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300"
               />
             </div>

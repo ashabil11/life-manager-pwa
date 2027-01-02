@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Contact, Info, Loader2, Minus, Plus, Users, X } from 'lucide-react'
 import { supabase } from '../lib/supabase'
+import CurrencyInput from './CurrencyInput'
 import {
   formatNumberInput,
   formatRupiah,
@@ -572,21 +573,12 @@ export default function ConvertToDebtModal({
               <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
                 Nominal (Rp)
               </label>
-              <input
-                type="text"
-                inputMode="numeric"
+              <CurrencyInput
                 required
-                value={formatNumberInput(amountInput)}
-                onChange={(e) =>
-                  setAmountInput(e.target.value.replace(/\D/g, ''))
-                }
+                value={amountInput}
+                onChange={(val) => setAmountInput(val)}
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
               />
-              {Number(amountInput) > 0 && (
-                <p className="mt-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
-                  Terbaca: {terbilangRupiah(Number(amountInput))}
-                </p>
-              )}
             </div>
 
             <div>

@@ -34,6 +34,7 @@ import {
   useWorkspace,
 } from '../context/WorkspaceContext'
 import { supabase } from '../lib/supabase'
+import CurrencyInput from './CurrencyInput'
 import AddExpenseToEventModal from './AddExpenseToEventModal'
 import CalculatorSection from './CalculatorSection'
 import NetWorthSection from './NetWorthSection'
@@ -2722,14 +2723,12 @@ export default function PlanningTab({
                   <label className="mb-1 block text-xs font-semibold text-slate-600">
                     Estimasi Nominal (Rp)
                   </label>
-                  <input
-                    type="number"
-                    min="1"
+                  <CurrencyInput
                     required
                     value={billAmount}
-                    onChange={(e) => setBillAmount(e.target.value)}
-                    placeholder="350000"
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none"
+                    onChange={(val) => setBillAmount(val)}
+                    placeholder="Rp. 350.000"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                   />
                 </div>
                 <div>
@@ -2887,13 +2886,11 @@ export default function PlanningTab({
                 <label className="mb-1 block text-xs font-semibold text-slate-600">
                   Nominal Bayar (Rp) — bisa disesuaikan
                 </label>
-                <input
-                  type="number"
-                  min="1"
+                <CurrencyInput
                   required
                   value={payBillAmount}
-                  onChange={(e) => setPayBillAmount(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none"
+                  onChange={(val) => setPayBillAmount(val)}
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                 />
               </div>
 
@@ -2985,14 +2982,12 @@ export default function PlanningTab({
                 <label className="mb-1 block text-xs font-semibold text-slate-600">
                   Batas Bulanan (Rp)
                 </label>
-                <input
-                  type="number"
-                  min="1"
+                <CurrencyInput
                   required
                   value={budgetLimit}
-                  onChange={(e) => setBudgetLimit(e.target.value)}
-                  placeholder="Contoh: 1500000"
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none"
+                  onChange={(val) => setBudgetLimit(val)}
+                  placeholder="Rp. 1.500.000"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                 />
               </div>
               <button
@@ -3047,30 +3042,26 @@ export default function PlanningTab({
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
                     Nominal Target (Rp)
                   </label>
-                  <input
-                    type="number"
-                    min="1"
+                  <CurrencyInput
                     required
                     value={goalTarget}
-                    onChange={(e) => setGoalTarget(e.target.value)}
-                    placeholder="5000000"
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none"
+                    onChange={(val) => setGoalTarget(val)}
+                    placeholder="Rp. 5.000.000"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
                     Terkumpul (Rp)
                   </label>
-                  <input
-                    type="number"
-                    min="0"
+                  <CurrencyInput
                     value={goalCurrent}
-                    onChange={(e) => setGoalCurrent(e.target.value)}
-                    placeholder="0"
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none"
+                    onChange={(val) => setGoalCurrent(val)}
+                    placeholder="Rp. 0"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                   />
                 </div>
               </div>
@@ -3129,14 +3120,12 @@ export default function PlanningTab({
                 <label className="mb-1 block text-xs font-semibold text-slate-600">
                   Nominal Tambahan (Rp)
                 </label>
-                <input
-                  type="number"
-                  min="1"
+                <CurrencyInput
                   required
                   value={topUpAmount}
-                  onChange={(e) => setTopUpAmount(e.target.value)}
-                  placeholder="Contoh: 250000"
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none"
+                  onChange={(val) => setTopUpAmount(val)}
+                  placeholder="Rp. 250.000"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                 />
               </div>
 
