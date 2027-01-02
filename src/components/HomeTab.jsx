@@ -538,16 +538,27 @@ export default function HomeTab({
     setIsSavingParsed(true)
     setErrorMessage('')
     try {
-      const payloads = parsedItems.map((item) => ({
-        user_id: userId,
-        wallet_id: item.wallet_id,
-        category_id: item.category_id,
-        type: item.type,
-        amount: Number(item.amount),
-        transaction_date: item.transaction_date,
-        description: item.notes || null,
-        ...getWorkspaceFields(activeWorkspace, true),
-      }))
+      const payloads = parsedItems.map((item) => {
+        const itemsJsonPayload =
+          Array.isArray(item.sub_items) && item.sub_items.length > 0
+            ? item.sub_items.map((s) => ({
+                name: s.name,
+                qty: Number(s.qty) || 1,
+                amount: Math.round(Number(s.price) || 0),
+              }))
+            : null
+        return {
+          user_id: userId,
+          wallet_id: item.wallet_id,
+          category_id: item.category_id,
+          type: item.type,
+          amount: Number(item.amount),
+          transaction_date: item.transaction_date,
+          description: item.notes || null,
+          ...(itemsJsonPayload ? { items_json: itemsJsonPayload } : {}),
+          ...getWorkspaceFields(activeWorkspace, true),
+        }
+      })
       const { error } = await supabase.from('transactions').insert(payloads)
       if (error) throw error
 

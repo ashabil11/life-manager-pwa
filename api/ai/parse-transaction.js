@@ -86,23 +86,26 @@ Aturan Pemahaman Slang & Bahasa Daerah (Few-Shot):
 
 Aturan Pola Kalimat Utama Voice AI:
 - Pola rekomendasi user: "[Judul] [Jenis/Indikator] [Item] [Nominal] [Dompet]"
-  - Contoh 1 (total saja): "Ngopi beli es teh dan mie 10000 cash"
+- WAJIB pisahkan [Judul] dan [Item] MESKIPUN itemnya hanya 1 jika user menyebut pola [Judul] + [kata indikator: beli/bayar/jajan] + [Item]:
+  - Contoh 1 (1 item dengan judul terpisah — WAJIB): "ngopi beli es teh Rp4.000 cas"
+    -> description (Judul): "Ngopi", type: "expense", sub_items: [{"name":"Es teh","qty":1,"price":4000}], amount: 4000, wallet_id: (cocokkan ke dompet Cash / Cash Dompet).
+  - Contoh 2 (multi-item, total saja): "Ngopi beli es teh dan mie 10000 cash"
     -> description (Judul): "Ngopi", type: "expense", sub_items: [{"name":"Es teh","qty":1,"price":0},{"name":"Mie","qty":1,"price":0}], amount: 10000, wallet_id: (dompet Cash).
-  - Contoh 2 (harga per item): "Belanja beli mie 8rb kopi 5rb es teh 4rb QRIS"
+  - Contoh 3 (multi-item, harga per item): "Belanja beli mie 8rb kopi 5rb es teh 4rb QRIS"
     -> description (Judul): "Belanja", type: "expense", sub_items: [{"name":"Mie","qty":1,"price":8000},{"name":"Kopi","qty":1,"price":5000},{"name":"Es teh","qty":1,"price":4000}], amount: 17000.
-  - Contoh 3 (tanpa judul eksplisit / fallback): "Beli mie, kopi, es teh 24rb cash"
+  - Contoh 4 (tanpa judul eksplisit / fallback): "Beli mie, kopi, es teh 24rb cash"
     -> hapus kata indikator ("beli"), gunakan daftar item rapi sebagai description: "Mie, Kopi, Es teh", sub_items: [{"name":"Mie","qty":1,"price":0},{"name":"Kopi","qty":1,"price":0},{"name":"Es teh","qty":1,"price":0}], amount: 24000.
 
-Aturan Pembersihan Catatan (WAJIB):
+Aturan Keras Pembersihan Kata Indikator (WAJIB):
 - Daftar Kata Indikator: ${stripWords}
-- Gunakan kata-kata indikator tersebut HANYA untuk mengenali bahwa ini pengeluaran/reimburse, lalu HAPUS kata-kata tersebut dari "description".
-- Jika user menyebut Judul di depan sebelum kata indikator (misal "Ngopi beli ...", "Servis bayar ...", "Belanja beli ..."), jadikan kata di depan tersebut sebagai "description" (Judul) yang singkat & rapi, dan masukkan barang-barang setelah kata indikator ke "sub_items".
+- Kata indikator ("beli", "membeli", "bayar", "jajan", dan seluruh daftar di atas) TIDAK BOLEH PERNAH muncul di awal "description" maupun "sub_items[].name".
+- Jika user menyebut Judul di depan sebelum kata indikator (misal "ngopi beli ...", "servis bayar ...", "belanja beli ..."), jadikan kata di depan tersebut sebagai "description" (Judul) dengan huruf awal kapital, dan masukkan barang setelah kata indikator ke "sub_items" (meskipun hanya 1 item).
 
 Aturan Auto-Parse Rincian Item ("sub_items"):
-- Jika transaksi terdiri dari beberapa barang/item (atau ada item setelah kata indikator), kembalikan array "sub_items": [{ "name": string, "qty": number, "price": number }].
-  1. Jika harga per item disebut, isi "price" masing-masing item dan set "amount" utama = total penjumlahannya.
-  2. Jika HANYA total akhir yang disebut, tetap pecah ke masing-masing item di "sub_items" dengan "qty": 1 dan "price": 0, sementara "amount" utama tetap nominal total yang disebutkan.
-- Jika hanya 1 barang tunggal tanpa judul terpisah, "sub_items" boleh kosong [].
+- Kembalikan array "sub_items": [{ "name": string, "qty": number, "price": number }] kapan pun ada barang/item yang disebut setelah kata indikator (baik 1 item maupun banyak item).
+  1. Jika hanya 1 item dengan judul terpisah (misal "ngopi beli es teh 4rb"), isi "sub_items": [{"name":"Es teh","qty":1,"price":4000}] dan "amount": 4000.
+  2. Jika banyak item dengan harga per item, isi "price" masing-masing dan set "amount" = total penjumlahannya.
+  3. Jika banyak item dan HANYA total akhir yang disebut, pecah ke masing-masing item dengan "qty": 1 dan "price": 0, sementara "amount" utama tetap nominal total yang disebutkan.
 
 Aturan Auto-Deteksi Reimburse / Talangan (Titipan Beli):
 - Daftar Kata Kunci Reimburse: ${reimburseKeywords}
@@ -224,12 +227,36 @@ Kembalikan HANYA objek JSON valid dengan format persis:
         ? [parsed]
         : []
 
+    const stripWordList = stripWords
+      .split(',')
+      .map((w) => w.trim().toLowerCase())
+      .filter(Boolean)
+      .sort((a, b) => b.length - a.length)
+
+    const cleanIndicatorText = (rawStr) => {
+      if (typeof rawStr !== 'string') return ''
+      let out = rawStr.trim()
+      for (let pass = 0; pass < 2; pass += 1) {
+        for (const kw of stripWordList) {
+          const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+          const re = new RegExp(`^${escaped}\\b[\\s:,-]*`, 'i')
+          if (re.test(out)) {
+            out = out.replace(re, '').trim()
+          }
+        }
+      }
+      if (!out) return rawStr.trim()
+      return out.charAt(0).toUpperCase() + out.slice(1)
+    }
+
     const normalizeSubItems = (rawSub) => {
       if (!Array.isArray(rawSub)) return []
       return rawSub
         .map((s) => {
           if (!s || typeof s !== 'object') return null
-          const name = typeof s.name === 'string' ? s.name.trim() : ''
+          const name = cleanIndicatorText(
+            typeof s.name === 'string' ? s.name : '',
+          )
           if (!name) return null
           const qty = Math.max(1, Number(s.qty) || 1)
           const price = Math.round(Number(s.price ?? s.amount) || 0)
@@ -301,6 +328,20 @@ Kembalikan HANYA objek JSON valid dengan format persis:
         const finalAmount =
           rawAmount > 0 ? rawAmount : subItemsSum > 0 ? subItemsSum : 0
 
+        if (subItems.length === 1 && subItems[0].price === 0 && finalAmount > 0) {
+          subItems[0] = { ...subItems[0], price: finalAmount }
+        }
+
+        const cleanedDesc = cleanIndicatorText(
+          typeof item.description === 'string' && item.description.trim()
+            ? item.description.trim()
+            : hasText
+              ? text.trim()
+              : intent === 'reimburse'
+                ? 'Talangan'
+                : 'Transaksi',
+        )
+
         if (intent === 'reimburse') {
           return {
             intent: 'reimburse',
@@ -315,12 +356,7 @@ Kembalikan HANYA objek JSON valid dengan format persis:
                   : '',
             type: 'expense',
             amount: finalAmount,
-            description:
-              typeof item.description === 'string' && item.description.trim()
-                ? item.description.trim()
-                : hasText
-                  ? text.trim()
-                  : 'Talangan',
+            description: cleanedDesc || 'Talangan',
             sub_items: subItems,
             category_id: item.category_id || null,
             wallet_id: item.wallet_id || walletContext[0]?.id || null,
@@ -339,12 +375,7 @@ Kembalikan HANYA objek JSON valid dengan format persis:
           reimburse_person: '',
           type,
           amount: finalAmount,
-          description:
-            typeof item.description === 'string' && item.description.trim()
-              ? item.description.trim()
-              : hasText
-                ? text.trim()
-                : 'Transaksi',
+          description: cleanedDesc || 'Transaksi',
           sub_items: subItems,
           category_id: type === 'transfer' ? null : item.category_id || null,
           wallet_id: item.wallet_id || walletContext[0]?.id || null,

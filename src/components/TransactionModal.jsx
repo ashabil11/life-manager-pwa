@@ -29,6 +29,7 @@ import {
   getWorkspaceFields,
   useWorkspace,
 } from '../context/WorkspaceContext'
+import { loadAiRules } from '../lib/aiRules'
 import { ensureDefaultCategories } from '../lib/defaultCategories'
 import { markPickerActive } from '../lib/security'
 import { supabase } from '../lib/supabase'
@@ -592,13 +593,21 @@ export default function TransactionModal({
     setIsParsingMagic(true)
 
     try {
-      const response = await fetch('/api/parse-transaction', {
+      const activeRules = loadAiRules()
+      const response = await fetch('/api/ai/parse-transaction', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           text: magicText.trim(),
-          categories: categories.map((c) => c.name),
-          wallets: wallets.map((w) => w.name),
+          aiRules: activeRules,
+          aliases: activeRules.aliases || '',
+          categories: categories.map((c) => ({
+            id: c.id,
+            name: c.name,
+            type: c.type,
+          })),
+          wallets: wallets.map((w) => ({ id: w.id, name: w.name })),
+          today: getTodayDateString(),
         }),
       })
       const data = await response.json().catch(() => ({}))
@@ -606,22 +615,53 @@ export default function TransactionModal({
         throw new Error(data?.error || 'Gagal memproses kalimat dengan AI.')
       }
 
-      const list = Array.isArray(data.transactions) ? data.transactions : []
+      const list = Array.isArray(data.items)
+        ? data.items.filter(
+            (i) => i.intent === 'transaction' || i.intent === 'reimburse',
+          )
+        : Array.isArray(data.transactions)
+          ? data.transactions
+          : []
       if (list.length === 0) {
         throw new Error('Tidak ada transaksi yang terdeteksi dari teks.')
       }
 
       if (list.length === 1) {
         const item = list[0]
-        const nextType = item.type === 'income' ? 'income' : 'expense'
+        const nextType =
+          item.type === 'income'
+            ? 'income'
+            : item.type === 'transfer'
+              ? 'transfer'
+              : 'expense'
         setTxType(nextType)
-        setTxAmount(String(item.amount))
-        const catId = resolveCategoryId(item.category, nextType)
+        setTxAmount(String(Math.round(Number(item.amount) || 0)))
+        const catId =
+          item.category_id || resolveCategoryId(item.category, nextType)
         if (catId) setTxCategoryId(catId)
-        const walId = resolveWalletId(item.wallet)
+        const walId = item.wallet_id || resolveWalletId(item.wallet)
         if (walId) setTxWalletId(walId)
         if (item.date) setTxDate(item.date)
-        setTxDescription(item.notes || '')
+        setTxDescription(item.description || item.notes || '')
+
+        // Auto-open & isi Rincian Item jika AI mengembalikan >= 1 item
+        const aiSubItems = Array.isArray(item.sub_items) ? item.sub_items : []
+        if (aiSubItems.length >= 1) {
+          setTxItems(
+            aiSubItems.map((sub, idx) => ({
+              id: `${Date.now()}-${idx}`,
+              name: sub.name || '',
+              qty: Number(sub.qty) || 1,
+              amount:
+                Number(sub.price) > 0
+                  ? String(Math.round(Number(sub.price)))
+                  : '',
+            })),
+          )
+        } else {
+          setTxItems([])
+        }
+
         setScanNotice(
           'Form berhasil diisi otomatis oleh AI! Periksa kembali sebelum menyimpan.',
         )
@@ -629,10 +669,13 @@ export default function TransactionModal({
         setMultiParsedItems(
           list.map((item, idx) => {
             const nextType = item.type === 'income' ? 'income' : 'expense'
-            const catId = resolveCategoryId(item.category, nextType)
-            const walId = resolveWalletId(item.wallet)
+            const catId =
+              item.category_id || resolveCategoryId(item.category, nextType)
+            const walId = item.wallet_id || resolveWalletId(item.wallet)
             const catName =
-              categories.find((c) => c.id === catId)?.name || item.category
+              categories.find((c) => c.id === catId)?.name ||
+              item.category ||
+              'Lainnya'
             const walName =
               wallets.find((w) => w.id === walId)?.name ||
               wallets[0]?.name ||
@@ -641,6 +684,7 @@ export default function TransactionModal({
               ...item,
               _key: `${Date.now()}-${idx}`,
               type: nextType,
+              notes: item.description || item.notes || '',
               category_id: catId,
               wallet_id: walId,
               category_label: catName,
