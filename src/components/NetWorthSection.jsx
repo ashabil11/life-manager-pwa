@@ -24,6 +24,7 @@ import CurrencyInput from './CurrencyInput'
 
 const ASSET_CATEGORIES = [
   'Emas',
+  'DinarKR',
   'Reksadana',
   'Saham',
   'Dana Darurat',
@@ -37,9 +38,33 @@ const GOLD_PRICE_SOURCES = [
   { id: 'global_spot', label: 'Emas Global (XAU/IDR)', short: 'Emas Global' },
 ]
 
+const DINAR_DENOMINATIONS = [
+  { id: '1/16', label: '1/16 Dinar' },
+  { id: '1/8', label: '1/8 Dinar' },
+  { id: '1/4', label: '1/4 Dinar' },
+  { id: '1/2', label: '1/2 Dinar' },
+  { id: '1', label: '1 Dinar (4,25 gr)' },
+  { id: '2', label: '2 Dinar' },
+  { id: '3', label: '3 Dinar' },
+  { id: '4', label: '4 Dinar' },
+  { id: '5', label: '5 Dinar' },
+  { id: '6', label: '6 Dinar' },
+  { id: '7', label: '7 Dinar' },
+  { id: '8', label: '8 Dinar' },
+  { id: '10', label: '10 Dinar' },
+  { id: '20', label: '20 Dinar' },
+]
+
+const DINAR_PRICE_SOURCES = [
+  { id: 'dinarkr_buyback', label: 'Buyback DinarKR (Default)', short: 'Buyback DinarKR' },
+  { id: 'dinarkr_sell', label: 'Harga Beli DinarKR', short: 'Harga Beli DinarKR' },
+]
+
 function getPriceSourceShortLabel(sourceId) {
   return (
-    GOLD_PRICE_SOURCES.find((s) => s.id === sourceId)?.short || 'Buyback Antam'
+    DINAR_PRICE_SOURCES.find((s) => s.id === sourceId)?.short ||
+    GOLD_PRICE_SOURCES.find((s) => s.id === sourceId)?.short ||
+    'Buyback Antam'
   )
 }
 
@@ -77,9 +102,10 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
   const [errorMessage, setErrorMessage] = useState('')
   const [toastMessage, setToastMessage] = useState('')
 
-  // Auto-Update Harga Emas
+  // Auto-Update Harga Emas & DinarKR
   const [isRefreshingGold, setIsRefreshingGold] = useState(false)
   const [goldPricesPreview, setGoldPricesPreview] = useState(null)
+  const [dinarPricesPreview, setDinarPricesPreview] = useState(null)
   const [isLoadingGoldPreview, setIsLoadingGoldPreview] = useState(false)
 
   // Modal Tambah / Edit Aset
@@ -90,6 +116,8 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
   const [assetValue, setAssetValue] = useState('')
   const [assetPurchasePrice, setAssetPurchasePrice] = useState('')
   const [assetWeightGrams, setAssetWeightGrams] = useState('')
+  const [assetDinarDenom, setAssetDinarDenom] = useState('1')
+  const [assetCoinQty, setAssetCoinQty] = useState('1')
   const [assetAutoUpdate, setAssetAutoUpdate] = useState(true)
   const [assetPriceSource, setAssetPriceSource] = useState('antam_buyback')
   const [assetNotes, setAssetNotes] = useState('')
@@ -209,6 +237,9 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
       if (res.ok && data?.prices) {
         setGoldPricesPreview(data.prices)
       }
+      if (res.ok && data?.dinarPrices) {
+        setDinarPricesPreview(data.dinarPrices)
+      }
     } catch {
       // Abaikan jika offline
     } finally {
@@ -236,10 +267,13 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) {
-        throw new Error(data?.error || 'Gagal memperbarui harga emas.')
+        throw new Error(data?.error || 'Gagal memperbarui harga emas & DinarKR.')
       }
       if (data?.prices) {
         setGoldPricesPreview(data.prices)
+      }
+      if (data?.dinarPrices) {
+        setDinarPricesPreview(data.dinarPrices)
       }
       await fetchNetWorthData()
       const sourceNote =
@@ -247,7 +281,7 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
           ? ' (fallback Emas Global)'
           : ''
       setToastMessage(
-        `Harga emas diperbarui (${data.updatedCount || 0} aset)${sourceNote}. Buyback: ${formatRupiah(data.prices?.antam_buyback || 0)}/gr.`,
+        `Harga Emas & DinarKR diperbarui (${data.updatedCount || 0} aset)${sourceNote}.`,
       )
     } catch (err) {
       setErrorMessage(err?.message || 'Gagal memperbarui harga emas.')
@@ -293,7 +327,14 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
   }, [assets])
 
   const hasAutoGoldAsset = useMemo(
-    () => assets.some((a) => a.auto_update_price && Number(a.weight_grams) > 0),
+    () =>
+      assets.some(
+        (a) =>
+          a.auto_update_price &&
+          (Number(a.weight_grams) > 0 ||
+            a.category === 'DinarKR' ||
+            Boolean(a.dinar_denomination)),
+      ),
     [assets],
   )
 
@@ -304,11 +345,13 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
     setAssetValue('')
     setAssetPurchasePrice('')
     setAssetWeightGrams('')
+    setAssetDinarDenom('1')
+    setAssetCoinQty('1')
     setAssetAutoUpdate(true)
     setAssetPriceSource('antam_buyback')
     setAssetNotes('')
     setIsModalOpen(true)
-    if (!goldPricesPreview) {
+    if (!goldPricesPreview || !dinarPricesPreview) {
       fetchGoldPreview()
     }
   }
@@ -322,31 +365,74 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
       asset.purchase_price ? String(asset.purchase_price) : '',
     )
     setAssetWeightGrams(asset.weight_grams ? String(asset.weight_grams) : '')
+    setAssetDinarDenom(asset.dinar_denomination || '1')
+    setAssetCoinQty(asset.coin_quantity ? String(asset.coin_quantity) : '1')
     setAssetAutoUpdate(Boolean(asset.auto_update_price))
-    setAssetPriceSource(asset.price_source || 'antam_buyback')
+    setAssetPriceSource(
+      asset.price_source ||
+        (asset.category === 'DinarKR' ? 'dinarkr_buyback' : 'antam_buyback'),
+    )
     setAssetNotes(asset.notes || '')
     setIsModalOpen(true)
-    if (asset.category === 'Emas' && !goldPricesPreview) {
+    if (
+      (asset.category === 'Emas' || asset.category === 'DinarKR') &&
+      (!goldPricesPreview || !dinarPricesPreview)
+    ) {
       fetchGoldPreview()
     }
   }
 
-  // Hitung nilai otomatis saat kategori Emas + auto-update aktif
+  // Hitung nilai otomatis saat kategori Emas / DinarKR + auto-update aktif
   const activePreviewPricePerGram =
     goldPricesPreview?.[assetPriceSource] ||
     (editingAsset?.last_price_per_gram
       ? Number(editingAsset.last_price_per_gram)
       : 0)
 
+  const activeDinarUnitPrice = (() => {
+    const entry = dinarPricesPreview?.[assetDinarDenom]
+    if (entry) {
+      return assetPriceSource === 'dinarkr_sell' ? entry.sell : entry.buyback
+    }
+    if (
+      editingAsset?.category === 'DinarKR' &&
+      (editingAsset.last_unit_price || editingAsset.last_price_per_gram)
+    ) {
+      return Number(
+        editingAsset.last_unit_price || editingAsset.last_price_per_gram,
+      )
+    }
+    return 0
+  })()
+
   const isGoldAutoMode = assetCategory === 'Emas' && assetAutoUpdate
+  const isDinarAutoMode = assetCategory === 'DinarKR' && assetAutoUpdate
+  const isAutoPriceMode = isGoldAutoMode || isDinarAutoMode
+
   const computedGoldValue = useMemo(() => {
-    if (!isGoldAutoMode) return null
-    const grams = Number(assetWeightGrams) || 0
-    if (grams > 0 && activePreviewPricePerGram > 0) {
-      return Math.round(grams * activePreviewPricePerGram)
+    if (isGoldAutoMode) {
+      const grams = Number(assetWeightGrams) || 0
+      if (grams > 0 && activePreviewPricePerGram > 0) {
+        return Math.round(grams * activePreviewPricePerGram)
+      }
+      return null
+    }
+    if (isDinarAutoMode) {
+      const qty = Number(assetCoinQty) || 0
+      if (qty > 0 && activeDinarUnitPrice > 0) {
+        return Math.round(qty * activeDinarUnitPrice)
+      }
+      return null
     }
     return null
-  }, [isGoldAutoMode, assetWeightGrams, activePreviewPricePerGram])
+  }, [
+    isGoldAutoMode,
+    isDinarAutoMode,
+    assetWeightGrams,
+    activePreviewPricePerGram,
+    assetCoinQty,
+    activeDinarUnitPrice,
+  ])
 
   const handleSaveAsset = async (e) => {
     e.preventDefault()
@@ -355,8 +441,12 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
     if (!trimmedName) return
 
     const isGold = assetCategory === 'Emas'
+    const isDinar = assetCategory === 'DinarKR'
     const grams = isGold ? Number(assetWeightGrams) || null : null
-    const finalAutoUpdate = isGold && assetAutoUpdate && Boolean(grams && grams > 0)
+    const coinQty = isDinar ? Math.max(1, Number(assetCoinQty) || 1) : null
+    const finalAutoUpdate =
+      (isGold && assetAutoUpdate && Boolean(grams && grams > 0)) ||
+      (isDinar && assetAutoUpdate && Boolean(coinQty && coinQty > 0))
     const numVal =
       finalAutoUpdate && computedGoldValue !== null
         ? computedGoldValue
@@ -372,12 +462,19 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
         current_value: numVal,
         purchase_price: purchaseVal,
         weight_grams: grams,
+        dinar_denomination: isDinar ? assetDinarDenom : null,
+        coin_quantity: coinQty,
         auto_update_price: finalAutoUpdate,
-        price_source: isGold ? assetPriceSource : null,
+        price_source: isGold || isDinar ? assetPriceSource : null,
         notes: assetNotes.trim() || null,
       }
-      if (finalAutoUpdate && activePreviewPricePerGram > 0) {
+      if (isGold && finalAutoUpdate && activePreviewPricePerGram > 0) {
         payload.last_price_per_gram = activePreviewPricePerGram
+        payload.price_updated_at = new Date().toISOString()
+      }
+      if (isDinar && finalAutoUpdate && activeDinarUnitPrice > 0) {
+        payload.last_unit_price = activeDinarUnitPrice
+        payload.last_price_per_gram = activeDinarUnitPrice
         payload.price_updated_at = new Date().toISOString()
       }
 
@@ -565,7 +662,7 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
               <RefreshCw
                 className={`h-3.5 w-3.5 ${isRefreshingGold ? 'animate-spin' : ''}`}
               />
-              <span>Update Harga Emas</span>
+              <span>Update Harga Sekarang</span>
             </button>
           )}
           <button
@@ -582,8 +679,8 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
 
       {assets.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-xs text-slate-400 dark:border-slate-800 dark:bg-slate-900/60">
-          Belum ada aset tercatat (Emas, Reksadana, Saham, Dana Darurat,
-          Properti, dll).
+          Belum ada aset tercatat (Emas, DinarKR, Reksadana, Saham, Dana
+          Darurat, Properti, dll).
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -593,8 +690,16 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
             const hasPurchase = purchaseVal > 0
             const profit = currentVal - purchaseVal
             const profitPct = hasPurchase ? (profit / purchaseVal) * 100 : 0
+            const isDinarAsset =
+              asset.category === 'DinarKR' || Boolean(asset.dinar_denomination)
+            const isDinarAuto = isDinarAsset && Boolean(asset.auto_update_price)
             const isGoldAuto =
-              asset.auto_update_price && Number(asset.weight_grams) > 0
+              !isDinarAsset &&
+              Boolean(asset.auto_update_price) &&
+              Number(asset.weight_grams) > 0
+            const dinarUnitPrice = Number(
+              asset.last_unit_price || asset.last_price_per_gram || 0,
+            )
 
             return (
               <div
@@ -605,12 +710,12 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
                   <div className="flex min-w-0 items-start gap-2.5">
                     <div
                       className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
-                        asset.category === 'Emas'
+                        asset.category === 'Emas' || isDinarAsset
                           ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'
                           : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
                       }`}
                     >
-                      {asset.category === 'Emas' ? (
+                      {asset.category === 'Emas' || isDinarAsset ? (
                         <Coins className="h-4 w-4" />
                       ) : (
                         <Landmark className="h-4 w-4" />
@@ -621,7 +726,7 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
                         <span className="inline-block rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                           {asset.category || 'Lainnya'}
                         </span>
-                        {isGoldAuto && (
+                        {(isGoldAuto || isDinarAuto) && (
                           <span className="inline-block rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">
                             Auto-Update
                           </span>
@@ -636,6 +741,15 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
                           {asset.last_price_per_gram
                             ? ` • ${displayMoney(asset.last_price_per_gram)}/gr (${getPriceSourceShortLabel(asset.price_source)})`
                             : ` • ${getPriceSourceShortLabel(asset.price_source)}`}
+                        </p>
+                      )}
+                      {isDinarAsset && (
+                        <p className="mt-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                          {asset.coin_quantity || 1} Keping &times;{' '}
+                          {asset.dinar_denomination || '1'} Dinar KR
+                          {dinarUnitPrice > 0
+                            ? ` • ${displayMoney(dinarUnitPrice)}/keping (${getPriceSourceShortLabel(asset.price_source || 'dinarkr_buyback')})`
+                            : ''}
                         </p>
                       )}
                       {asset.notes && (
@@ -753,8 +867,13 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
                     onChange={(e) => {
                       const nextCat = e.target.value
                       setAssetCategory(nextCat)
-                      if (nextCat === 'Emas' && !goldPricesPreview) {
-                        fetchGoldPreview()
+                      if (nextCat === 'DinarKR') {
+                        setAssetPriceSource('dinarkr_buyback')
+                        setAssetAutoUpdate(true)
+                        if (!dinarPricesPreview) fetchGoldPreview()
+                      } else if (nextCat === 'Emas') {
+                        setAssetPriceSource('antam_buyback')
+                        if (!goldPricesPreview) fetchGoldPreview()
                       }
                     }}
                     className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-medium text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
@@ -858,18 +977,120 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
                 </div>
               )}
 
+              {/* Khusus Kategori DinarKR (Khoirur Roziqin) */}
+              {assetCategory === 'DinarKR' && (
+                <div className="space-y-3 rounded-2xl border border-amber-200/80 bg-amber-50/50 p-3 dark:border-amber-500/30 dark:bg-amber-500/10">
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                        Pecahan Koin
+                      </label>
+                      <select
+                        value={assetDinarDenom}
+                        onChange={(e) => setAssetDinarDenom(e.target.value)}
+                        className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-900 focus:border-amber-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                      >
+                        {DINAR_DENOMINATIONS.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                        Jumlah Keping
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        step="1"
+                        required
+                        value={assetCoinQty}
+                        onChange={(e) => setAssetCoinQty(e.target.value)}
+                        placeholder="1"
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-900 focus:border-amber-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                      Acuan Harga DinarKR
+                    </label>
+                    <select
+                      value={
+                        assetPriceSource === 'dinarkr_sell'
+                          ? 'dinarkr_sell'
+                          : 'dinarkr_buyback'
+                      }
+                      onChange={(e) => setAssetPriceSource(e.target.value)}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-900 focus:border-amber-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                    >
+                      {DINAR_PRICE_SOURCES.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <label className="flex cursor-pointer items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-800 dark:text-amber-200">
+                      Auto-Update Harga Harian
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={assetAutoUpdate}
+                      onChange={(e) => setAssetAutoUpdate(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-300 accent-amber-600"
+                    />
+                  </label>
+
+                  {assetAutoUpdate && (
+                    <div className="rounded-xl bg-white/80 px-3 py-2 text-[11px] text-slate-700 dark:bg-slate-900/70 dark:text-slate-300">
+                      {isLoadingGoldPreview ? (
+                        <span className="inline-flex items-center gap-1.5">
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                          Mengambil harga resmi DinarKR...
+                        </span>
+                      ) : activeDinarUnitPrice > 0 ? (
+                        <div className="flex items-center justify-between gap-2">
+                          <span>
+                            {assetDinarDenom} Dinar:{' '}
+                            <strong>
+                              {formatRupiah(activeDinarUnitPrice)}/keping
+                            </strong>
+                          </span>
+                          {computedGoldValue !== null && (
+                            <span className="font-bold text-emerald-700 dark:text-emerald-300">
+                              = {formatRupiah(computedGoldValue)}
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <span>
+                          Harga DinarKR akan dihitung otomatis saat update
+                          harian.
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
                   Nilai Saat Ini (Rp)
-                  {isGoldAutoMode && computedGoldValue !== null
+                  {isAutoPriceMode && computedGoldValue !== null
                     ? ' (Otomatis)'
                     : ''}
                 </label>
                 <CurrencyInput
-                  required={!isGoldAutoMode || computedGoldValue === null}
-                  disabled={isGoldAutoMode && computedGoldValue !== null}
+                  required={!isAutoPriceMode || computedGoldValue === null}
+                  disabled={isAutoPriceMode && computedGoldValue !== null}
                   value={
-                    isGoldAutoMode && computedGoldValue !== null
+                    isAutoPriceMode && computedGoldValue !== null
                       ? String(computedGoldValue)
                       : assetValue
                   }

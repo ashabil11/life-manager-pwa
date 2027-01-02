@@ -1,6 +1,24 @@
 import { createClient } from '@supabase/supabase-js'
 
 const TROY_OUNCE_TO_GRAMS = 31.1034768
+const DINAR_GRAMS_PER_COIN = 4.25
+
+const DINAR_MULTIPLIERS = {
+  '1/16': 1 / 16,
+  '1/8': 1 / 8,
+  '1/4': 1 / 4,
+  '1/2': 1 / 2,
+  '1': 1,
+  '2': 2,
+  '3': 3,
+  '4': 4,
+  '5': 5,
+  '6': 6,
+  '7': 7,
+  '8': 8,
+  '10': 10,
+  '20': 20,
+}
 
 async function fetchJsonWithTimeout(url, timeoutMs = 6000) {
   const controller = new AbortController()
@@ -12,6 +30,26 @@ async function fetchJsonWithTimeout(url, timeoutMs = 6000) {
     })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     return await res.json()
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function fetchTextWithTimeout(url, timeoutMs = 7000) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'id-ID,id;q=0.9,en-US;q=0.8',
+      },
+    })
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    return await res.text()
   } finally {
     clearTimeout(timer)
   }
@@ -82,26 +120,127 @@ export async function fetchLatestGoldPrices() {
   }
 }
 
-export async function runAutoUpdateGoldAssets(supabase, { userId = null } = {}) {
+function parseRupiahNumbersFromHtml(snippet) {
+  const matches = snippet.match(/Rp\.?\s*[\d.,]+/gi) || []
+  return matches
+    .map((m) => Number(m.replace(/[^\d]/g, '')))
+    .filter((n) => n >= 100000)
+}
+
+export async function fetchDinarKrPrices(fallbackGoldPerGram) {
+  const parsedMap = {}
+  let parsedCount = 0
+
+  try {
+    const html = await fetchTextWithTimeout('https://dinarkr.com/harga', 7000)
+    const rowRegex = /<tr[\s\S]*?<\/tr>/gi
+    const rows = html.match(rowRegex) || []
+
+    for (const row of rows) {
+      const plain = row
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/&nbsp;/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+
+      // Cari pecahan koin DinarKR, misal "1/16 Dinar", "1/2 Dinar", "1 Dinar", "20 Dinar"
+      const denomMatch = plain.match(
+        /\b(1\/16|1\/8|1\/4|1\/2|20|10|8|7|6|5|4|3|2|1)\s*dinar\b/i,
+      )
+      if (!denomMatch) continue
+      const denomKey = denomMatch[1]
+      if (!DINAR_MULTIPLIERS[denomKey] || parsedMap[denomKey]) continue
+
+      const nums = parseRupiahNumbersFromHtml(plain)
+      if (nums.length >= 2) {
+        // Umumnya kolom pertama Harga Beli (lebih tinggi), kolom kedua Buyback (lebih rendah)
+        const high = Math.max(nums[0], nums[1])
+        const low = Math.min(nums[0], nums[1])
+        parsedMap[denomKey] = { sell: high, buyback: low }
+        parsedCount += 1
+      } else if (nums.length === 1) {
+        parsedMap[denomKey] = {
+          sell: nums[0],
+          buyback: Math.round(nums[0] * 0.93),
+        }
+        parsedCount += 1
+      }
+    }
+  } catch {
+    // Fallback otomatis di bawah
+  }
+
+  const denominations = {}
+  const baseGold = Number(fallbackGoldPerGram) || 1500000
+  for (const [denomKey, mult] of Object.entries(DINAR_MULTIPLIERS)) {
+    if (parsedMap[denomKey]) {
+      denominations[denomKey] = parsedMap[denomKey]
+    } else {
+      const estBuyback = Math.round(mult * DINAR_GRAMS_PER_COIN * baseGold)
+      denominations[denomKey] = {
+        buyback: estBuyback,
+        sell: Math.round(estBuyback * 1.07),
+      }
+    }
+  }
+
+  return {
+    denominations,
+    source: parsedCount >= 3 ? 'dinarkr_official' : 'gold_fallback',
+    parsedCount,
+  }
+}
+
+export async function runAutoUpdateGoldAssets(
+  supabase,
+  { userId = null } = {},
+) {
   const prices = await fetchLatestGoldPrices()
+  const dinarData = await fetchDinarKrPrices(prices.antam_buyback)
 
   let query = supabase
     .from('assets')
-    .select('id, weight_grams, price_source')
+    .select(
+      'id, category, weight_grams, dinar_denomination, coin_quantity, price_source',
+    )
     .eq('auto_update_price', true)
-    .gt('weight_grams', 0)
 
   if (userId) {
     query = query.eq('user_id', userId)
   }
 
-  const { data: goldAssets, error: fetchErr } = await query
+  const { data: trackedAssets, error: fetchErr } = await query
   if (fetchErr) throw fetchErr
 
   const nowIso = new Date().toISOString()
   let updatedCount = 0
 
-  for (const asset of goldAssets || []) {
+  for (const asset of trackedAssets || []) {
+    const isDinar =
+      asset.category === 'DinarKR' || Boolean(asset.dinar_denomination)
+
+    if (isDinar) {
+      const denom = asset.dinar_denomination || '1'
+      const entry = dinarData.denominations[denom] || dinarData.denominations['1']
+      const unitPrice =
+        asset.price_source === 'dinarkr_sell' ? entry.sell : entry.buyback
+      const qty = Math.max(0, Number(asset.coin_quantity) || 1)
+      const newValue = Math.round(unitPrice * qty)
+
+      const { error: updErr } = await supabase
+        .from('assets')
+        .update({
+          current_value: newValue,
+          last_unit_price: unitPrice,
+          last_price_per_gram: unitPrice,
+          price_updated_at: nowIso,
+        })
+        .eq('id', asset.id)
+
+      if (!updErr) updatedCount += 1
+      continue
+    }
+
     const grams = Number(asset.weight_grams) || 0
     if (grams <= 0) continue
 
@@ -136,6 +275,8 @@ export async function runAutoUpdateGoldAssets(supabase, { userId = null } = {}) 
       antam_sell: prices.antam_sell,
       global_spot: prices.global_spot,
     },
+    dinarPrices: dinarData.denominations,
+    dinarSource: dinarData.source,
     actualSource: prices.actualSource,
     updatedAt: nowIso,
   }
@@ -188,6 +329,7 @@ export default async function handler(req, res) {
 
     if (body.previewOnly) {
       const prices = await fetchLatestGoldPrices()
+      const dinarData = await fetchDinarKrPrices(prices.antam_buyback)
       return res.status(200).json({
         ok: true,
         prices: {
@@ -195,6 +337,8 @@ export default async function handler(req, res) {
           antam_sell: prices.antam_sell,
           global_spot: prices.global_spot,
         },
+        dinarPrices: dinarData.denominations,
+        dinarSource: dinarData.source,
         actualSource: prices.actualSource,
         updatedAt: prices.fetchedAt,
       })
@@ -210,7 +354,7 @@ export default async function handler(req, res) {
     })
   } catch (err) {
     return res.status(500).json({
-      error: err?.message || 'Gagal memperbarui harga emas.',
+      error: err?.message || 'Gagal memperbarui harga emas & DinarKR.',
     })
   }
 }
