@@ -1225,18 +1225,201 @@ export default function TransactionModal({
               </div>
             )}
 
+            {/* 1. Judul / Catatan Transaksi */}
             <div>
               <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                Nominal (Rp)
+                Judul / Catatan
               </label>
-              <CurrencyInput
-                required
-                value={txAmount}
-                onChange={(val) => setTxAmount(val)}
-                placeholder="Rp. 200.000"
+              <input
+                type="text"
+                value={txDescription}
+                onChange={(e) => setTxDescription(e.target.value)}
+                placeholder={
+                  txType === 'transfer'
+                    ? 'Contoh: Tarik tunai ATM / Top up e-wallet'
+                    : 'Contoh: Ngopi, Belanja, Servis'
+                }
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
               />
             </div>
+
+            {/* 2. Rincian Item / Struk (Opsional & Collapsible, khusus Pengeluaran / Pemasukan) */}
+            {txType !== 'transfer' && (
+              <div className="space-y-2.5 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3.5 dark:border-slate-700/70 dark:bg-slate-800/50">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    Rincian Item / Struk (Opsional)
+                  </span>
+                  {txItems.length === 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setTxItems([
+                          {
+                            id: String(Date.now()),
+                            name: '',
+                            qty: 1,
+                            amount: '',
+                          },
+                        ])
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500"
+                    >
+                      <Plus className="h-3 w-3" />
+                      <span>Tambah Rincian Item</span>
+                    </button>
+                  )}
+                </div>
+
+                {txItems.length > 0 &&
+                  (() => {
+                    const parseSignedAmt = (val) => {
+                      const clean = String(val || '').replace(/[^\d-]/g, '')
+                      const n = parseInt(clean, 10)
+                      return Number.isNaN(n) ? 0 : n
+                    }
+                    const itemsSum = txItems.reduce(
+                      (sum, it) => sum + parseSignedAmt(it.amount),
+                      0,
+                    )
+                    const hasPricedItem = txItems.some(
+                      (it) => parseSignedAmt(it.amount) !== 0,
+                    )
+                    const updateItemsAndSync = (nextItems) => {
+                      setTxItems(nextItems)
+                      const nextHasPriced = nextItems.some(
+                        (it) => parseSignedAmt(it.amount) !== 0,
+                      )
+                      if (syncTotalFromItems && nextHasPriced) {
+                        const nextSum = nextItems.reduce(
+                          (s, it) => s + parseSignedAmt(it.amount),
+                          0,
+                        )
+                        if (nextSum >= 0) {
+                          setTxAmount(String(nextSum))
+                        }
+                      }
+                    }
+
+                    return (
+                      <div className="space-y-2.5">
+                        <div className="space-y-2">
+                          {txItems.map((item, idx) => (
+                            <div
+                              key={item.id}
+                              className="flex items-center gap-1.5"
+                            >
+                              <input
+                                type="text"
+                                value={item.name}
+                                onChange={(e) => {
+                                  const next = txItems.map((it, i) =>
+                                    i === idx
+                                      ? { ...it, name: e.target.value }
+                                      : it,
+                                  )
+                                  setTxItems(next)
+                                }}
+                                placeholder={`Item ${idx + 1} (misal: Es teh / Diskon)`}
+                                className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                              />
+                              <div className="w-28 shrink-0">
+                                <CurrencyInput
+                                  value={item.amount}
+                                  allowNegative={true}
+                                  showTerbilang={false}
+                                  onChange={(val) => {
+                                    const next = txItems.map((it, i) =>
+                                      i === idx ? { ...it, amount: val } : it,
+                                    )
+                                    updateItemsAndSync(next)
+                                  }}
+                                  placeholder="Rp (opsional)"
+                                  className="w-full rounded-xl border border-slate-200 bg-white px-2 py-2 text-right text-xs font-semibold text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                                />
+                              </div>
+                              <button
+                                type="button"
+                                aria-label="Hapus baris item"
+                                onClick={() => {
+                                  const next = txItems.filter(
+                                    (_, i) => i !== idx,
+                                  )
+                                  updateItemsAndSync(next)
+                                }}
+                                className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15 dark:hover:text-rose-400"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 pt-2 dark:border-slate-700/70">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setTxItems((prev) => [
+                                ...prev,
+                                {
+                                  id: `${Date.now()}-${prev.length}`,
+                                  name: '',
+                                  qty: 1,
+                                  amount: '',
+                                },
+                              ])
+                            }
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-600 hover:underline dark:text-emerald-400"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            <span>Tambah Baris</span>
+                          </button>
+                          {hasPricedItem && (
+                            <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                              Total Item: {formatRupiah(itemsSum)}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  })()}
+              </div>
+            )}
+
+            {/* 3. Nominal Total (Smart Total) */}
+            {(() => {
+              const pricedItems = txItems.filter((it) => {
+                const clean = String(it.amount || '').replace(/[^\d-]/g, '')
+                const n = parseInt(clean, 10)
+                return !Number.isNaN(n) && n !== 0
+              })
+              const isAutoFromItems =
+                txType !== 'transfer' &&
+                syncTotalFromItems &&
+                pricedItems.length > 0
+              return (
+                <div>
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      Nominal Total (Rp)
+                    </label>
+                    {isAutoFromItems && (
+                      <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+                        Otomatis dari {txItems.length} item
+                      </span>
+                    )}
+                  </div>
+                  <CurrencyInput
+                    required
+                    disabled={isAutoFromItems}
+                    value={txAmount}
+                    onChange={(val) => setTxAmount(val)}
+                    placeholder="Rp. 200.000"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none disabled:opacity-75 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                  />
+                </div>
+              )
+            })()}
 
             {txType === 'transfer' ? (
               <div className="grid grid-cols-2 gap-3">
@@ -1450,183 +1633,6 @@ export default function TransactionModal({
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
               />
             </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-slate-600">
-                Catatan (Opsional)
-              </label>
-              <input
-                type="text"
-                value={txDescription}
-                onChange={(e) => setTxDescription(e.target.value)}
-                placeholder={
-                  txType === 'transfer'
-                    ? 'Contoh: Tarik tunai ATM / Top up e-wallet'
-                    : 'Contoh: Belanja Indomaret / Bahan Bakar-Bakar'
-                }
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
-              />
-            </div>
-
-            {/* Rincian Sub-Item / Struk Digital (Opsional, khusus Pengeluaran / Pemasukan) */}
-            {txType !== 'transfer' && (
-              <div className="space-y-2.5 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-3.5 dark:border-slate-700/70 dark:bg-slate-800/50">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                    Rincian Item / Struk (Opsional)
-                  </span>
-                  {txItems.length === 0 && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setTxItems([
-                          {
-                            id: String(Date.now()),
-                            name: '',
-                            qty: 1,
-                            amount: '',
-                          },
-                        ])
-                      }
-                      className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500"
-                    >
-                      <Plus className="h-3 w-3" />
-                      <span>Tambah Rincian Item</span>
-                    </button>
-                  )}
-                </div>
-
-                {txItems.length > 0 && (() => {
-                  const parseSignedAmt = (val) => {
-                    const clean = String(val || '').replace(/[^\d-]/g, '')
-                    const n = parseInt(clean, 10)
-                    return Number.isNaN(n) ? 0 : n
-                  }
-                  const formatSignedAmt = (val) => {
-                    const str = String(val || '')
-                    const isNeg = str.trim().startsWith('-')
-                    const digits = str.replace(/\D/g, '')
-                    if (!digits) return isNeg ? '-' : ''
-                    const formatted = Number(digits).toLocaleString('id-ID')
-                    return isNeg ? `-${formatted}` : formatted
-                  }
-                  const itemsSum = txItems.reduce(
-                    (sum, it) => sum + parseSignedAmt(it.amount),
-                    0,
-                  )
-                  const updateItemsAndSync = (nextItems) => {
-                    setTxItems(nextItems)
-                    if (syncTotalFromItems && nextItems.length > 0) {
-                      const nextSum = nextItems.reduce(
-                        (s, it) => s + parseSignedAmt(it.amount),
-                        0,
-                      )
-                      if (nextSum > 0) {
-                        setTxAmount(String(nextSum))
-                      }
-                    }
-                  }
-
-                  return (
-                    <div className="space-y-2.5">
-                      <div className="space-y-2">
-                        {txItems.map((item, idx) => (
-                          <div
-                            key={item.id}
-                            className="flex items-center gap-1.5"
-                          >
-                            <input
-                              type="text"
-                              value={item.name}
-                              onChange={(e) => {
-                                const next = txItems.map((it, i) =>
-                                  i === idx
-                                    ? { ...it, name: e.target.value }
-                                    : it,
-                                )
-                                setTxItems(next)
-                              }}
-                              placeholder={`Item ${idx + 1} (misal: Arang / Diskon)`}
-                              className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                            />
-                            <input
-                              type="text"
-                              inputMode="text"
-                              value={formatSignedAmt(item.amount)}
-                              onChange={(e) => {
-                                const raw = e.target.value
-                                const isNeg = raw.trim().startsWith('-')
-                                const digits = raw.replace(/\D/g, '')
-                                const stored = isNeg ? `-${digits}` : digits
-                                const next = txItems.map((it, i) =>
-                                  i === idx ? { ...it, amount: stored } : it,
-                                )
-                                updateItemsAndSync(next)
-                              }}
-                              placeholder="Rp (boleh -)"
-                              className="w-28 shrink-0 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-right text-xs font-semibold text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                            />
-                            <button
-                              type="button"
-                              aria-label="Hapus baris item"
-                              onClick={() => {
-                                const next = txItems.filter((_, i) => i !== idx)
-                                updateItemsAndSync(next)
-                              }}
-                              className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15 dark:hover:text-rose-400"
-                            >
-                              <X className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/80 pt-2 dark:border-slate-700/70">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setTxItems((prev) => [
-                              ...prev,
-                              {
-                                id: `${Date.now()}-${prev.length}`,
-                                name: '',
-                                qty: 1,
-                                amount: '',
-                              },
-                            ])
-                          }
-                          className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-600 hover:underline dark:text-emerald-400"
-                        >
-                          <Plus className="h-3.5 w-3.5" />
-                          <span>Tambah Baris</span>
-                        </button>
-                        <span className="text-xs font-bold text-slate-800 dark:text-slate-100">
-                          Total Item: {formatRupiah(itemsSum)}
-                        </span>
-                      </div>
-
-                      <label className="flex cursor-pointer items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300">
-                        <input
-                          type="checkbox"
-                          checked={syncTotalFromItems}
-                          onChange={(e) => {
-                            const checked = e.target.checked
-                            setSyncTotalFromItems(checked)
-                            if (checked && itemsSum > 0) {
-                              setTxAmount(String(itemsSum))
-                            }
-                          }}
-                          className="h-3.5 w-3.5 rounded border-slate-300 accent-emerald-600"
-                        />
-                        <span>
-                          Gunakan total item sebagai nominal transaksi
-                        </span>
-                      </label>
-                    </div>
-                  )
-                })()}
-              </div>
-            )}
 
             {txType !== 'transfer' && (
               <div>

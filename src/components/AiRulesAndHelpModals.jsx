@@ -213,6 +213,21 @@ export function AiHelpModal({ isOpen, onClose, rules, onOpenRules }) {
         </div>
 
         <div className="mt-4 space-y-4">
+          {/* Pola Rekomendasi */}
+          <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/60 p-3 dark:border-indigo-500/30 dark:bg-indigo-500/10">
+            <p className="text-[10px] font-bold tracking-wide text-indigo-700 uppercase dark:text-indigo-300">
+              Format Rekomendasi Voice AI
+            </p>
+            <p className="mt-1 text-xs font-bold text-slate-900 dark:text-white">
+              [Judul] + [Jenis] + [Item] + [Nominal] + [Dompet]
+            </p>
+            <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+              Contoh: &ldquo;<strong>Ngopi</strong> <em>beli</em>{' '}
+              <strong>es teh dan mie</strong> <strong>10000</strong>{' '}
+              <strong>cash</strong>&rdquo;
+            </p>
+          </div>
+
           {/* Contoh Kalimat Siap Pakai */}
           <div className="space-y-2">
             <p className="flex items-center gap-1.5 text-[11px] font-bold tracking-wide text-slate-500 uppercase dark:text-slate-400">
@@ -225,8 +240,7 @@ export function AiHelpModal({ isOpen, onClose, rules, onOpenRules }) {
                   Multi-item (total saja)
                 </p>
                 <p className="mt-0.5 text-slate-800 dark:text-slate-200">
-                  &ldquo;Beli mie, kopi, Dancow gelas besar, teh gelas kecil
-                  24rb cash&rdquo;
+                  &ldquo;Ngopi beli es teh dan mie 10000 cash&rdquo;
                 </p>
               </div>
               <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-800/50">
@@ -234,7 +248,8 @@ export function AiHelpModal({ isOpen, onClose, rules, onOpenRules }) {
                   Multi-item (harga satuan)
                 </p>
                 <p className="mt-0.5 text-slate-800 dark:text-slate-200">
-                  &ldquo;Beli mie 8rb, kopi 5rb, es teh 4rb pakai QRIS&rdquo;
+                  &ldquo;Belanja beli mie 8rb, kopi 5rb, es teh 4rb pakai
+                  QRIS&rdquo;
                 </p>
               </div>
               <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-2.5 dark:border-slate-800 dark:bg-slate-800/50">

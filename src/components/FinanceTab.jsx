@@ -1425,6 +1425,14 @@ export default function FinanceTab({
                       <p className="truncate text-sm font-semibold text-slate-900 dark:text-white">
                         {primaryTitle}
                       </p>
+                      {hasSubItems && (
+                        <p className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
+                          {subItems
+                            .map((s) => s.name)
+                            .filter(Boolean)
+                            .join(', ')}
+                        </p>
+                      )}
                       {(secondaryBadge ||
                         tx.event_tag ||
                         tx.converted_to_debt_id ||

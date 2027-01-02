@@ -84,17 +84,25 @@ Aturan Pemahaman Slang & Bahasa Daerah (Few-Shot):
 - "setengah juta" / "stgh jt" = 500000, "1.5jt" / "sejuta setengah" = 1500000
 - "kemarin" = kurangi 1 hari dari ${today}; "besok" = tambah 1 hari dari ${today}; "lusa" = tambah 2 hari dari ${today}.
 
+Aturan Pola Kalimat Utama Voice AI:
+- Pola rekomendasi user: "[Judul] [Jenis/Indikator] [Item] [Nominal] [Dompet]"
+  - Contoh 1 (total saja): "Ngopi beli es teh dan mie 10000 cash"
+    -> description (Judul): "Ngopi", type: "expense", sub_items: [{"name":"Es teh","qty":1,"price":0},{"name":"Mie","qty":1,"price":0}], amount: 10000, wallet_id: (dompet Cash).
+  - Contoh 2 (harga per item): "Belanja beli mie 8rb kopi 5rb es teh 4rb QRIS"
+    -> description (Judul): "Belanja", type: "expense", sub_items: [{"name":"Mie","qty":1,"price":8000},{"name":"Kopi","qty":1,"price":5000},{"name":"Es teh","qty":1,"price":4000}], amount: 17000.
+  - Contoh 3 (tanpa judul eksplisit / fallback): "Beli mie, kopi, es teh 24rb cash"
+    -> hapus kata indikator ("beli"), gunakan daftar item rapi sebagai description: "Mie, Kopi, Es teh", sub_items: [{"name":"Mie","qty":1,"price":0},{"name":"Kopi","qty":1,"price":0},{"name":"Es teh","qty":1,"price":0}], amount: 24000.
+
 Aturan Pembersihan Catatan (WAJIB):
 - Daftar Kata Indikator: ${stripWords}
 - Gunakan kata-kata indikator tersebut HANYA untuk mengenali bahwa ini pengeluaran/reimburse, lalu HAPUS kata-kata tersebut dari "description".
-- Rapikan kapitalisasi dan pisahkan beberapa barang dengan koma.
-- Contoh: "beli mie kopi Dancow gelas besar teh gelas kecil 24rb" -> description: "Mie, Kopi, Dancow gelas besar, Teh gelas kecil".
+- Jika user menyebut Judul di depan sebelum kata indikator (misal "Ngopi beli ...", "Servis bayar ...", "Belanja beli ..."), jadikan kata di depan tersebut sebagai "description" (Judul) yang singkat & rapi, dan masukkan barang-barang setelah kata indikator ke "sub_items".
 
 Aturan Auto-Parse Rincian Item ("sub_items"):
-- Jika transaksi terdiri dari beberapa barang/item, kembalikan array "sub_items": [{ "name": string, "qty": number, "price": number }].
-  1. Jika harga per item disebut (misal "beli mie 8rb, kopi 5rb, es teh 4rb"), isi "price" masing-masing item (8000, 5000, 4000) dan set "amount" utama = total penjumlahannya (17000).
-  2. Jika HANYA total akhir yang disebut (misal "beli mie, kopi, Dancow gelas besar, teh gelas kecil 24rb"), tetap pecah ke masing-masing item di "sub_items" dengan "qty": 1 dan "price": 0, sementara "amount" utama tetap 24000.
-- Jika hanya 1 barang tunggal, "sub_items" boleh kosong [].
+- Jika transaksi terdiri dari beberapa barang/item (atau ada item setelah kata indikator), kembalikan array "sub_items": [{ "name": string, "qty": number, "price": number }].
+  1. Jika harga per item disebut, isi "price" masing-masing item dan set "amount" utama = total penjumlahannya.
+  2. Jika HANYA total akhir yang disebut, tetap pecah ke masing-masing item di "sub_items" dengan "qty": 1 dan "price": 0, sementara "amount" utama tetap nominal total yang disebutkan.
+- Jika hanya 1 barang tunggal tanpa judul terpisah, "sub_items" boleh kosong [].
 
 Aturan Auto-Deteksi Reimburse / Talangan (Titipan Beli):
 - Daftar Kata Kunci Reimburse: ${reimburseKeywords}

@@ -969,38 +969,10 @@ export default function QuickAddAiModal({
                           </div>
                         )}
 
-                        <div className="grid grid-cols-2 gap-2">
-                          <div>
-                            <label className="mb-0.5 block text-[10px] font-semibold text-slate-600 dark:text-slate-400">
-                              Nominal (Rp)
-                            </label>
-                            <CurrencyInput
-                              value={item.amount}
-                              onChange={(val) =>
-                                updateItem(item._key, { amount: val })
-                              }
-                              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                              terbilangClassName="mt-0.5 truncate text-[10px] text-emerald-700 dark:text-emerald-400"
-                            />
-                          </div>
-                          <div>
-                            <label className="mb-0.5 block text-[10px] font-semibold text-slate-600 dark:text-slate-400">
-                              Tanggal
-                            </label>
-                            <input
-                              type="date"
-                              value={item.date}
-                              onChange={(e) =>
-                                updateItem(item._key, { date: e.target.value })
-                              }
-                              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                            />
-                          </div>
-                        </div>
-
+                        {/* 1. Judul */}
                         <div>
                           <label className="mb-0.5 block text-[10px] font-semibold text-slate-600 dark:text-slate-400">
-                            Keterangan
+                            Judul
                           </label>
                           <input
                             type="text"
@@ -1010,11 +982,12 @@ export default function QuickAddAiModal({
                                 description: e.target.value,
                               })
                             }
-                            className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                            placeholder="Contoh: Ngopi, Belanja, Servis"
+                            className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
                           />
                         </div>
 
-                        {/* Pratinjau Chip Rincian Item (sub_items -> items_json) */}
+                        {/* 2. Rincian Item (sub_items -> items_json) */}
                         {Array.isArray(item.sub_items) &&
                           item.sub_items.length > 0 && (
                             <div>
@@ -1042,6 +1015,36 @@ export default function QuickAddAiModal({
                               </div>
                             </div>
                           )}
+
+                        {/* 3. Nominal Total & Tanggal */}
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="mb-0.5 block text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                              Nominal Total (Rp)
+                            </label>
+                            <CurrencyInput
+                              value={item.amount}
+                              onChange={(val) =>
+                                updateItem(item._key, { amount: val })
+                              }
+                              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                              terbilangClassName="mt-0.5 truncate text-[10px] text-emerald-700 dark:text-emerald-400"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-0.5 block text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                              Tanggal
+                            </label>
+                            <input
+                              type="date"
+                              value={item.date}
+                              onChange={(e) =>
+                                updateItem(item._key, { date: e.target.value })
+                              }
+                              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                            />
+                          </div>
+                        </div>
 
                         <div className="grid grid-cols-2 gap-2">
                           <div>
