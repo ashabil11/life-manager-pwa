@@ -145,10 +145,25 @@ function truncateText(ctx, text, maxWidth) {
 }
 
 async function renderReceiptToPngBlob(receipt) {
-  const W = 800
-  const PAD = 48
+  const W = 900
+  const OUTER_PAD = 36
+  const CARD_X = OUTER_PAD
+  const CARD_Y = OUTER_PAD
+  const CARD_W = W - OUTER_PAD * 2
+  const PAD = CARD_X + 44
   const INNER_W = W - PAD * 2
+  const FONT_FAMILY = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif'
+
   const badge = getTypeBadge(receipt.type)
+  const badgeBg =
+    receipt.type === 'cross_transfer'
+      ? '#3B82F6'
+      : receipt.type === 'transfer'
+        ? '#0284C7'
+        : receipt.type === 'income'
+          ? '#10B981'
+          : '#E11D48'
+
   const items = Array.isArray(receipt.items) ? receipt.items : []
   const hasDebtBox = Boolean(receipt.debtBreakdown)
   const hasItemsBox = !hasDebtBox && items.length > 0
@@ -157,19 +172,29 @@ async function renderReceiptToPngBlob(receipt) {
     !Number.isNaN(receipt.destBalanceAfter) &&
     Boolean(receipt.toWallet)
 
-  // Hitung tinggi canvas dinamis
-  let H = 410
-  if (receipt.fromWallet || receipt.toWallet) H += 64
-  if (receipt.toSpaceName) H += 24
-  if (receipt.categoryName) H += 44
+  // Hitung tinggi canvas secara dinamis agar tidak pernah terpotong
+  let contentH = 420 // Header + Judul + Nominal 60px + Tanggal + divider
+  if (receipt.fromWallet && receipt.toWallet) {
+    contentH += receipt.toSpaceName ? 88 : 54
+  } else if (receipt.fromWallet) {
+    contentH += 54
+  }
+  if (receipt.categoryName) contentH += 46
   if (hasDebtBox) {
-    H += 135 + (receipt.debtBreakdown.regularAmount > 0 ? 40 : 0)
+    const db = receipt.debtBreakdown
+    contentH += 20 + 118 + (db.regularAmount > 0 ? 44 : 0) + 20
   }
   if (hasItemsBox) {
-    H += 90 + Math.min(items.length, 15) * 38
+    const visibleCount = Math.min(items.length, 15)
+    contentH += 20 + 78 + visibleCount * 40 + 20
   }
-  if (hasDestBal) H += 96
-  H += 44
+  if (hasDestBal) {
+    contentH += 16 + 80 + 16
+  }
+  contentH += 72 // Footer + padding bawah 48px
+
+  const H = OUTER_PAD * 2 + contentH
+  const CARD_H = H - OUTER_PAD * 2
 
   const canvas = document.createElement('canvas')
   canvas.width = W
@@ -177,219 +202,257 @@ async function renderReceiptToPngBlob(receipt) {
   const ctx = canvas.getContext('2d')
   if (!ctx) throw new Error('Canvas 2D tidak didukung browser ini.')
 
-  // Background luar lembut
-  ctx.fillStyle = '#f1f5f9'
+  // 1. Background luar gelap elegan (#0F172A)
+  ctx.fillStyle = '#0F172A'
   ctx.fillRect(0, 0, W, H)
 
-  // Kartu struk putih
-  drawRoundedRect(ctx, 24, 24, W - 48, H - 48, 32)
-  ctx.fillStyle = '#ffffff'
+  // 2. Kartu utama (#1E293B) dengan border (#334155) dan sudut radius 24
+  drawRoundedRect(ctx, CARD_X, CARD_Y, CARD_W, CARD_H, 24)
+  ctx.fillStyle = '#1E293B'
   ctx.fill()
-  ctx.strokeStyle = '#e2e8f0'
+  ctx.strokeStyle = '#334155'
   ctx.lineWidth = 2
   ctx.stroke()
 
-  let y = 70
+  let y = CARD_Y + 62
 
-  // Header: Logo kotak M + My Life Manager + Badge Tipe
-  drawRoundedRect(ctx, PAD, y - 24, 44, 44, 12)
-  ctx.fillStyle = '#0f172a'
+  // 3. Header: Kiri badge "M" + "My Life Manager", Kanan pill tipe transaksi
+  drawRoundedRect(ctx, PAD, y - 24, 48, 48, 14)
+  ctx.fillStyle = '#10B981'
   ctx.fill()
-  ctx.fillStyle = '#ffffff'
-  ctx.font = 'bold 24px system-ui, -apple-system, sans-serif'
+  ctx.fillStyle = '#FFFFFF'
+  ctx.font = `800 26px ${FONT_FAMILY}`
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
-  ctx.fillText('M', PAD + 22, y - 1)
+  ctx.fillText('M', PAD + 24, y + 1)
 
   ctx.textAlign = 'left'
-  ctx.fillStyle = '#0f172a'
-  ctx.font = 'bold 22px system-ui, -apple-system, sans-serif'
-  ctx.fillText('My Life Manager', PAD + 58, y - 1)
+  ctx.fillStyle = '#F8FAFC'
+  ctx.font = `700 24px ${FONT_FAMILY}`
+  ctx.fillText('My Life Manager', PAD + 64, y)
 
-  ctx.font = 'bold 17px system-ui, -apple-system, sans-serif'
-  const badgeW = ctx.measureText(badge.label).width + 32
-  drawRoundedRect(ctx, W - PAD - badgeW, y - 18, badgeW, 34, 17)
-  ctx.fillStyle = badge.canvasBg
+  ctx.font = `700 18px ${FONT_FAMILY}`
+  const badgeW = ctx.measureText(badge.label).width + 36
+  drawRoundedRect(ctx, W - PAD - badgeW, y - 20, badgeW, 40, 20)
+  ctx.fillStyle = badgeBg
   ctx.fill()
-  ctx.fillStyle = badge.canvasText
+  ctx.fillStyle = '#FFFFFF'
   ctx.textAlign = 'center'
-  ctx.fillText(badge.label, W - PAD - badgeW / 2, y)
+  ctx.fillText(badge.label, W - PAD - badgeW / 2, y + 1)
 
-  y += 42
-  drawDashedLine(ctx, PAD, y, W - PAD)
   y += 48
+  // Garis pemisah tipis horizontal #334155
+  ctx.strokeStyle = '#334155'
+  ctx.lineWidth = 1.5
+  ctx.beginPath()
+  ctx.moveTo(PAD, y)
+  ctx.lineTo(W - PAD, y)
+  ctx.stroke()
 
-  // Judul, Nominal Besar, Tanggal
+  // 4. Bagian Tengah (Rata Tengah): Judul, Nominal 60px, Tanggal
+  y += 52
   ctx.textAlign = 'center'
-  ctx.fillStyle = '#64748b'
-  ctx.font = '600 22px system-ui, -apple-system, sans-serif'
+  ctx.fillStyle = '#94A3B8'
+  ctx.font = `600 28px ${FONT_FAMILY}`
   ctx.fillText(truncateText(ctx, receipt.title || 'Transaksi', INNER_W), W / 2, y)
 
-  y += 56
-  ctx.fillStyle = '#0f172a'
-  ctx.font = '800 46px system-ui, -apple-system, sans-serif'
+  y += 72
+  ctx.fillStyle = '#FFFFFF'
+  ctx.font = `800 60px ${FONT_FAMILY}`
   ctx.fillText(formatRupiah(receipt.amount), W / 2, y)
 
-  y += 38
-  ctx.fillStyle = '#94a3b8'
-  ctx.font = '500 19px system-ui, -apple-system, sans-serif'
+  y += 48
+  ctx.fillStyle = '#94A3B8'
+  ctx.font = `500 24px ${FONT_FAMILY}`
   ctx.fillText(formatReceiptDate(receipt.date), W / 2, y)
 
-  y += 40
-  drawDashedLine(ctx, PAD, y, W - PAD)
-  y += 38
+  y += 44
+  ctx.strokeStyle = '#334155'
+  ctx.lineWidth = 1.5
+  ctx.beginPath()
+  ctx.moveTo(PAD, y)
+  ctx.lineTo(W - PAD, y)
+  ctx.stroke()
 
-  // Alur Dana / Dompet
+  // 5. Baris Alur Dana & Kategori (2 Kolom)
+  y += 40
   if (receipt.fromWallet && receipt.toWallet) {
     ctx.textAlign = 'left'
-    ctx.fillStyle = '#64748b'
-    ctx.font = '500 20px system-ui, -apple-system, sans-serif'
+    ctx.fillStyle = '#94A3B8'
+    ctx.font = `500 22px ${FONT_FAMILY}`
     ctx.fillText('Alur Dana', PAD, y)
 
     ctx.textAlign = 'right'
-    ctx.fillStyle = '#0f172a'
-    ctx.font = '700 20px system-ui, -apple-system, sans-serif'
+    ctx.fillStyle = '#F8FAFC'
+    ctx.font = `700 22px ${FONT_FAMILY}`
     ctx.fillText(
-      truncateText(ctx, `${receipt.fromWallet} → ${receipt.toWallet}`, INNER_W - 150),
+      truncateText(
+        ctx,
+        `${receipt.fromWallet} → ${receipt.toWallet}`,
+        INNER_W - 150,
+      ),
       W - PAD,
       y,
     )
-    y += 30
+    y += 32
     if (receipt.toSpaceName) {
-      ctx.fillStyle = '#4f46e5'
-      ctx.font = '600 17px system-ui, -apple-system, sans-serif'
+      ctx.fillStyle = '#60A5FA'
+      ctx.font = `600 19px ${FONT_FAMILY}`
       ctx.fillText(receipt.toSpaceName, W - PAD, y)
-      y += 28
+      y += 34
+    } else {
+      y += 14
     }
   } else if (receipt.fromWallet) {
     ctx.textAlign = 'left'
-    ctx.fillStyle = '#64748b'
-    ctx.font = '500 20px system-ui, -apple-system, sans-serif'
+    ctx.fillStyle = '#94A3B8'
+    ctx.font = `500 22px ${FONT_FAMILY}`
     ctx.fillText('Dompet', PAD, y)
 
     ctx.textAlign = 'right'
-    ctx.fillStyle = '#0f172a'
-    ctx.font = '700 20px system-ui, -apple-system, sans-serif'
+    ctx.fillStyle = '#F8FAFC'
+    ctx.font = `700 22px ${FONT_FAMILY}`
     ctx.fillText(receipt.fromWallet, W - PAD, y)
-    y += 38
+    y += 46
   }
 
   if (receipt.categoryName) {
     ctx.textAlign = 'left'
-    ctx.fillStyle = '#64748b'
-    ctx.font = '500 20px system-ui, -apple-system, sans-serif'
+    ctx.fillStyle = '#94A3B8'
+    ctx.font = `500 22px ${FONT_FAMILY}`
     ctx.fillText('Kategori', PAD, y)
 
     ctx.textAlign = 'right'
-    ctx.fillStyle = '#0f172a'
-    ctx.font = '700 20px system-ui, -apple-system, sans-serif'
+    ctx.fillStyle = '#F8FAFC'
+    ctx.font = `700 22px ${FONT_FAMILY}`
     ctx.fillText(receipt.categoryName, W - PAD, y)
-    y += 38
+    y += 46
   }
 
-  // Kotak Rincian Pembagian (Cicilan Utang)
+  // 6. Kotak Rincian Pembagian (#263248, radius 16, padding 24px)
   if (hasDebtBox) {
     const db = receipt.debtBreakdown
-    const boxH = 104 + (db.regularAmount > 0 ? 40 : 0)
-    y += 8
-    drawRoundedRect(ctx, PAD, y, INNER_W, boxH, 18)
-    ctx.fillStyle = '#fef3c7'
+    const boxH = 118 + (db.regularAmount > 0 ? 44 : 0)
+    y += 10
+    drawRoundedRect(ctx, PAD, y, INNER_W, boxH, 16)
+    ctx.fillStyle = '#263248'
     ctx.fill()
-    ctx.strokeStyle = '#fde68a'
-    ctx.lineWidth = 2
-    ctx.stroke()
 
-    let by = y + 32
+    let by = y + 36
     ctx.textAlign = 'left'
-    ctx.fillStyle = '#92400e'
-    ctx.font = '700 16px system-ui, -apple-system, sans-serif'
-    ctx.fillText('RINCIAN PEMBAGIAN', PAD + 22, by)
+    ctx.fillStyle = '#F59E0B'
+    ctx.font = `700 20px ${FONT_FAMILY}`
+    ctx.fillText('RINCIAN PEMBAGIAN', PAD + 24, by)
 
-    by += 36
+    by += 40
     if (db.regularAmount > 0) {
-      ctx.fillStyle = '#1e293b'
-      ctx.font = '500 19px system-ui, -apple-system, sans-serif'
-      ctx.fillText('Setor/Transfer Biasa', PAD + 22, by)
+      ctx.textAlign = 'left'
+      ctx.fillStyle = '#CBD5E1'
+      ctx.font = `500 21px ${FONT_FAMILY}`
+      ctx.fillText('Setor/Transfer Biasa', PAD + 24, by)
+
       ctx.textAlign = 'right'
-      ctx.font = '700 19px system-ui, -apple-system, sans-serif'
-      ctx.fillText(formatRupiah(db.regularAmount), W - PAD - 22, by)
-      by += 38
+      ctx.fillStyle = '#F8FAFC'
+      ctx.font = `700 21px ${FONT_FAMILY}`
+      ctx.fillText(formatRupiah(db.regularAmount), W - PAD - 24, by)
+      by += 44
     }
 
     ctx.textAlign = 'left'
-    ctx.fillStyle = '#1e293b'
-    ctx.font = '500 19px system-ui, -apple-system, sans-serif'
-    const debtLabel = `Cicilan Utang (${db.debtPerson})${db.isDebtPaidOff ? ' [LUNAS]' : ''}`
-    ctx.fillText(truncateText(ctx, debtLabel, INNER_W - 220), PAD + 22, by)
-    ctx.textAlign = 'right'
-    ctx.font = '700 19px system-ui, -apple-system, sans-serif'
-    ctx.fillText(formatRupiah(db.debtAmount), W - PAD - 22, by)
+    ctx.fillStyle = '#CBD5E1'
+    ctx.font = `500 21px ${FONT_FAMILY}`
+    const debtLabel = `Cicilan Utang (${db.debtPerson})`
+    const truncatedDebtLabel = truncateText(ctx, debtLabel, INNER_W - 310)
+    ctx.fillText(truncatedDebtLabel, PAD + 24, by)
 
-    y += boxH + 16
+    if (db.isDebtPaidOff) {
+      const labelW = ctx.measureText(truncatedDebtLabel).width
+      const pillX = PAD + 24 + labelW + 12
+      drawRoundedRect(ctx, pillX, by - 14, 76, 28, 14)
+      ctx.fillStyle = '#10B981'
+      ctx.fill()
+      ctx.fillStyle = '#FFFFFF'
+      ctx.font = `700 15px ${FONT_FAMILY}`
+      ctx.textAlign = 'center'
+      ctx.fillText('Lunas!', pillX + 38, by + 1)
+    }
+
+    ctx.textAlign = 'right'
+    ctx.fillStyle = '#F8FAFC'
+    ctx.font = `700 21px ${FONT_FAMILY}`
+    ctx.fillText(formatRupiah(db.debtAmount), W - PAD - 24, by)
+
+    y += boxH + 20
   }
 
-  // Kotak Rincian Item
+  // 7. Kotak Rincian Item (#263248, radius 16, padding 24px)
   if (hasItemsBox) {
     const visibleItems = items.slice(0, 15)
-    const boxH = 64 + visibleItems.length * 36
-    y += 8
-    drawRoundedRect(ctx, PAD, y, INNER_W, boxH, 18)
-    ctx.fillStyle = '#f8fafc'
+    const boxH = 78 + visibleItems.length * 40
+    y += 10
+    drawRoundedRect(ctx, PAD, y, INNER_W, boxH, 16)
+    ctx.fillStyle = '#263248'
     ctx.fill()
-    ctx.strokeStyle = '#e2e8f0'
-    ctx.lineWidth = 2
-    ctx.stroke()
 
-    let iy = y + 32
+    let iy = y + 36
     ctx.textAlign = 'left'
-    ctx.fillStyle = '#475569'
-    ctx.font = '700 16px system-ui, -apple-system, sans-serif'
-    ctx.fillText(`RINCIAN ITEM (${items.length})`, PAD + 22, iy)
+    ctx.fillStyle = '#38BDF8'
+    ctx.font = `700 20px ${FONT_FAMILY}`
+    ctx.fillText(`RINCIAN ITEM (${items.length})`, PAD + 24, iy)
 
-    iy += 34
+    iy += 38
     visibleItems.forEach((it) => {
       const qtyStr = Number(it.qty) > 1 ? `${it.qty}x ` : ''
       ctx.textAlign = 'left'
-      ctx.fillStyle = '#1e293b'
-      ctx.font = '500 18px system-ui, -apple-system, sans-serif'
+      ctx.fillStyle = '#E2E8F0'
+      ctx.font = `500 20px ${FONT_FAMILY}`
       ctx.fillText(
-        truncateText(ctx, `${qtyStr}${it.name}`, INNER_W - 200),
-        PAD + 22,
+        truncateText(ctx, `${qtyStr}${it.name}`, INNER_W - 220),
+        PAD + 24,
         iy,
       )
       if (Number(it.amount) !== 0) {
         ctx.textAlign = 'right'
-        ctx.font = '700 18px system-ui, -apple-system, sans-serif'
-        ctx.fillText(formatRupiah(it.amount), W - PAD - 22, iy)
+        ctx.fillStyle = '#F8FAFC'
+        ctx.font = `700 20px ${FONT_FAMILY}`
+        ctx.fillText(formatRupiah(it.amount), W - PAD - 24, iy)
       }
-      iy += 36
+      iy += 40
     })
-    y += boxH + 16
+
+    y += boxH + 20
   }
 
-  // Highlight Saldo Terkini Dompet Tujuan
+  // 8. Kotak Highlight Saldo Terkini (#064E3B + border #10B981, radius 16)
   if (hasDestBal) {
-    y += 6
-    drawRoundedRect(ctx, PAD, y, INNER_W, 68, 18)
-    ctx.fillStyle = '#ecfdf5'
+    y += 8
+    drawRoundedRect(ctx, PAD, y, INNER_W, 80, 16)
+    ctx.fillStyle = '#064E3B'
     ctx.fill()
-    ctx.strokeStyle = '#a7f3d0'
+    ctx.strokeStyle = '#10B981'
     ctx.lineWidth = 2
     ctx.stroke()
 
     ctx.textAlign = 'left'
-    ctx.fillStyle = '#065f46'
-    ctx.font = '600 19px system-ui, -apple-system, sans-serif'
+    ctx.fillStyle = '#A7F3D0'
+    ctx.font = `600 21px ${FONT_FAMILY}`
     ctx.fillText(
-      truncateText(ctx, `Saldo ${receipt.toWallet} sekarang`, INNER_W - 230),
-      PAD + 22,
-      y + 35,
+      truncateText(ctx, `Saldo ${receipt.toWallet} sekarang`, INNER_W - 260),
+      PAD + 24,
+      y + 41,
     )
     ctx.textAlign = 'right'
-    ctx.fillStyle = '#047857'
-    ctx.font = '800 22px system-ui, -apple-system, sans-serif'
-    ctx.fillText(formatRupiah(receipt.destBalanceAfter), W - PAD - 22, y + 35)
+    ctx.fillStyle = '#FFFFFF'
+    ctx.font = `800 24px ${FONT_FAMILY}`
+    ctx.fillText(formatRupiah(receipt.destBalanceAfter), W - PAD - 24, y + 41)
+    y += 96
   }
+
+  // 9. Footer rata tengah
+  ctx.textAlign = 'center'
+  ctx.fillStyle = '#64748B'
+  ctx.font = `500 18px ${FONT_FAMILY}`
+  ctx.fillText('Dicatat otomatis via My Life Manager', W / 2, H - OUTER_PAD - 30)
 
   return new Promise((resolve, reject) => {
     canvas.toBlob((blob) => {
