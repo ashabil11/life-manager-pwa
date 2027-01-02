@@ -1,5 +1,21 @@
-import { useEffect, useState } from 'react'
-import { Loader2, Mic, MicOff, Sparkles, X, Zap } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import {
+  BookOpen,
+  CalendarClock,
+  CheckSquare,
+  ChevronDown,
+  ChevronUp,
+  HandCoins,
+  Loader2,
+  Mic,
+  Sparkles,
+  Square,
+  Trash2,
+  Upload,
+  Wallet,
+  X,
+  Zap,
+} from 'lucide-react'
 import {
   applyWorkspaceScope,
   getWorkspaceFields,
@@ -13,9 +29,48 @@ import {
 } from '../lib/format'
 import { supabase } from '../lib/supabase'
 
-const isSpeechSupported =
-  typeof window !== 'undefined' &&
-  Boolean(window.SpeechRecognition || window.webkitSpeechRecognition)
+const ALIAS_STORAGE_KEY = 'mlm_ai_aliases_v1'
+
+const DEFAULT_ALIAS_PLACEHOLDER = `QRIS -> BCA
+warkop / ngopi -> Kategori Kopi & Jajan
+bensin -> Kategori Transportasi`
+
+function detectSupportedAudioMime() {
+  if (typeof window === 'undefined' || typeof MediaRecorder === 'undefined') {
+    return ''
+  }
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/mp4',
+    'audio/ogg;codecs=opus',
+  ]
+  for (const mime of candidates) {
+    if (MediaRecorder.isTypeSupported?.(mime)) {
+      return mime
+    }
+  }
+  return ''
+}
+
+function formatDuration(sec) {
+  const m = String(Math.floor(sec / 60)).padStart(2, '0')
+  const s = String(sec % 60).padStart(2, '0')
+  return `${m}:${s}`
+}
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onloadend = () => {
+      const result = typeof reader.result === 'string' ? reader.result : ''
+      const base64 = result.includes(',') ? result.split(',').pop() : result
+      resolve(base64 || '')
+    }
+    reader.onerror = () => reject(new Error('Gagal membaca data audio.'))
+    reader.readAsDataURL(blob)
+  })
+}
 
 export default function QuickAddAiModal({
   isOpen,
@@ -28,18 +83,58 @@ export default function QuickAddAiModal({
   const [wallets, setWallets] = useState([])
   const [categories, setCategories] = useState([])
   const [inputText, setInputText] = useState('')
-  const [isListening, setIsListening] = useState(false)
+  const [aliases, setAliases] = useState(() => {
+    if (typeof window === 'undefined') return ''
+    try {
+      return window.localStorage.getItem(ALIAS_STORAGE_KEY) || ''
+    } catch {
+      return ''
+    }
+  })
+  const [showAliasEditor, setShowAliasEditor] = useState(false)
+
+  // Audio recording state (MediaRecorder)
+  const [isRecording, setIsRecording] = useState(false)
+  const [recordSeconds, setRecordSeconds] = useState(0)
+  const [micDenied, setMicDenied] = useState(false)
+  const mediaRecorderRef = useRef(null)
+  const mediaStreamRef = useRef(null)
+  const audioChunksRef = useRef([])
+  const timerRef = useRef(null)
+  const cancelRecordingRef = useRef(false)
+  const audioFileInputRef = useRef(null)
+
+  // Parsing & Saving state
   const [isParsing, setIsParsing] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
   const [errorMessage, setErrorMessage] = useState('')
-  const [parsed, setParsed] = useState(null)
+  const [successMessage, setSuccessMessage] = useState('')
+  const [transcript, setTranscript] = useState('')
+  const [parsedItems, setParsedItems] = useState([])
+
+  const stopMediaResources = () => {
+    if (timerRef.current) {
+      clearInterval(timerRef.current)
+      timerRef.current = null
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop())
+      mediaStreamRef.current = null
+    }
+    mediaRecorderRef.current = null
+    setIsRecording(false)
+    setRecordSeconds(0)
+  }
 
   useEffect(() => {
     if (!isOpen || !supabase || !userId) return
     setInputText('')
-    setParsed(null)
+    setParsedItems([])
+    setTranscript('')
     setErrorMessage('')
-    setIsListening(false)
+    setSuccessMessage('')
+    setMicDenied(false)
+    stopMediaResources()
 
     Promise.all([
       applyWorkspaceScope(
@@ -58,54 +153,41 @@ export default function QuickAddAiModal({
       setWallets((wRes.data || []).filter((w) => !w.is_archived))
       setCategories((cRes.data || []).filter((c) => !c.parent_id))
     })
+
+    return () => {
+      stopMediaResources()
+    }
   }, [isOpen, userId, activeWorkspace])
+
+  const handleAliasChange = (val) => {
+    setAliases(val)
+    try {
+      window.localStorage.setItem(ALIAS_STORAGE_KEY, val)
+    } catch {
+      // ignore storage quota errors
+    }
+  }
 
   if (!isOpen) return null
 
-  const handleStartVoice = () => {
-    if (!isSpeechSupported) {
-      setErrorMessage(
-        'Browser ini belum mendukung input suara. Silakan ketik kalimat transaksi secara manual.',
-      )
-      return
-    }
-    setErrorMessage('')
-    const SpeechRec =
-      window.SpeechRecognition || window.webkitSpeechRecognition
-    const recognition = new SpeechRec()
-    recognition.lang = 'id-ID'
-    recognition.interimResults = false
-    recognition.maxAlternatives = 1
+  const aliasRuleCount = aliases
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean).length
 
-    setIsListening(true)
-    recognition.onresult = (event) => {
-      const transcript = event.results?.[0]?.[0]?.transcript || ''
-      if (transcript) {
-        setInputText((prev) => (prev ? `${prev} ${transcript}` : transcript))
-      }
-      setIsListening(false)
-    }
-    recognition.onerror = () => {
-      setIsListening(false)
-      setErrorMessage('Gagal menangkap suara. Pastikan izin mikrofon aktif.')
-    }
-    recognition.onend = () => {
-      setIsListening(false)
-    }
-    recognition.start()
-  }
-
-  const handleParse = async (e) => {
-    e.preventDefault()
-    if (!inputText.trim() || isParsing) return
+  const callParseApi = async ({ text = '', audioBase64 = '', audioMimeType = '' }) => {
     setIsParsing(true)
     setErrorMessage('')
+    setSuccessMessage('')
     try {
       const res = await fetch('/api/ai/parse-transaction', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          text: inputText.trim(),
+          text: text.trim(),
+          audioBase64,
+          audioMimeType,
+          aliases: aliases.trim(),
           wallets: wallets.map((w) => ({ id: w.id, name: w.name })),
           categories: categories.map((c) => ({
             id: c.id,
@@ -119,96 +201,335 @@ export default function QuickAddAiModal({
       if (!res.ok) {
         throw new Error(data?.error || `Gagal parsing (status ${res.status}).`)
       }
-      setParsed({
-        type: data.type || 'expense',
-        amount: String(Math.round(Number(data.amount) || 0)),
-        description: data.description || inputText.trim(),
-        category_id: data.category_id || '',
-        wallet_id: data.wallet_id || wallets[0]?.id || '',
-        target_wallet_id:
-          data.target_wallet_id || wallets[1]?.id || wallets[0]?.id || '',
-        date: data.date || getTodayDateString(),
+
+      const rawItems =
+        Array.isArray(data.items) && data.items.length > 0
+          ? data.items
+          : [
+              {
+                intent: 'transaction',
+                type: data.type || 'expense',
+                amount: data.amount || 0,
+                description: data.description || text.trim(),
+                category_id: data.category_id || '',
+                wallet_id: data.wallet_id || wallets[0]?.id || '',
+                target_wallet_id:
+                  data.target_wallet_id || wallets[1]?.id || wallets[0]?.id || '',
+                date: data.date || getTodayDateString(),
+              },
+            ]
+
+      const mapped = rawItems.map((item, idx) => {
+        const key = `${Date.now()}-${idx}`
+        if (item.intent === 'debt') {
+          return {
+            _key: key,
+            checked: true,
+            intent: 'debt',
+            person_name: item.person_name || '',
+            direction: item.direction === 'payable' ? 'payable' : 'receivable',
+            amount: String(Math.round(Number(item.amount) || 0)),
+            description: item.description || '',
+            due_date: item.due_date || '',
+          }
+        }
+        if (item.intent === 'agenda') {
+          return {
+            _key: key,
+            checked: true,
+            intent: 'agenda',
+            title: item.title || '',
+            date: item.date || getTodayDateString(),
+            time: item.time || '09:00',
+            notes: item.notes || '',
+          }
+        }
+        return {
+          _key: key,
+          checked: true,
+          intent: 'transaction',
+          type: item.type || 'expense',
+          amount: String(Math.round(Number(item.amount) || 0)),
+          description: item.description || text.trim(),
+          category_id: item.category_id || '',
+          wallet_id: item.wallet_id || wallets[0]?.id || '',
+          target_wallet_id:
+            item.target_wallet_id || wallets[1]?.id || wallets[0]?.id || '',
+          date: item.date || getTodayDateString(),
+        }
       })
+
+      setTranscript(data.transcript || text.trim() || '')
+      setParsedItems(mapped)
     } catch (err) {
-      setErrorMessage(err?.message || 'Gagal memproses teks dengan AI.')
+      setErrorMessage(err?.message || 'Gagal memproses input dengan AI.')
     } finally {
       setIsParsing(false)
     }
   }
 
-  const handleSaveParsed = async (e) => {
-    e.preventDefault()
-    if (!supabase || !userId || !parsed || isSaving) return
-    const numericAmount = Number(parsed.amount) || 0
-    if (numericAmount <= 0) {
-      setErrorMessage('Nominal harus lebih dari 0.')
-      return
-    }
-    if (!parsed.wallet_id) {
-      setErrorMessage('Pilih dompet terlebih dahulu.')
-      return
-    }
+  const handleStartRecording = async () => {
+    setErrorMessage('')
     if (
-      parsed.type === 'transfer' &&
-      (!parsed.target_wallet_id || parsed.target_wallet_id === parsed.wallet_id)
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === 'undefined'
     ) {
-      setErrorMessage('Dompet tujuan transfer harus berbeda dari dompet asal.')
+      setMicDenied(true)
+      setErrorMessage(
+        'Browser ini tidak mendukung perekaman audio langsung. Gunakan upload audio atau ketik teks.',
+      )
       return
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      mediaStreamRef.current = stream
+      const mimeType = detectSupportedAudioMime()
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream)
+
+      audioChunksRef.current = []
+      cancelRecordingRef.current = false
+
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) {
+          audioChunksRef.current.push(event.data)
+        }
+      }
+
+      recorder.onstop = async () => {
+        const shouldCancel = cancelRecordingRef.current
+        const finalMime = recorder.mimeType || mimeType || 'audio/webm'
+        const chunks = [...audioChunksRef.current]
+        stopMediaResources()
+
+        if (shouldCancel || chunks.length === 0) return
+
+        try {
+          const blob = new Blob(chunks, { type: finalMime })
+          const base64 = await blobToBase64(blob)
+          await callParseApi({
+            text: inputText,
+            audioBase64: base64,
+            audioMimeType: finalMime,
+          })
+        } catch (err) {
+          setErrorMessage(err?.message || 'Gagal memproses rekaman audio.')
+        }
+      }
+
+      mediaRecorderRef.current = recorder
+      recorder.start()
+      setIsRecording(true)
+      setRecordSeconds(0)
+      timerRef.current = setInterval(() => {
+        setRecordSeconds((s) => s + 1)
+      }, 1000)
+    } catch {
+      setMicDenied(true)
+      setErrorMessage(
+        'Izin mikrofon ditolak atau tidak tersedia. Anda bisa mengetik teks atau unggah file audio.',
+      )
+      stopMediaResources()
+    }
+  }
+
+  const handleStopAndProcess = () => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      cancelRecordingRef.current = false
+      mediaRecorderRef.current.stop()
+    }
+  }
+
+  const handleCancelRecording = () => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      cancelRecordingRef.current = true
+      mediaRecorderRef.current.stop()
+    } else {
+      stopMediaResources()
+    }
+  }
+
+  const handleUploadAudioFile = async (e) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    try {
+      const base64 = await blobToBase64(file)
+      await callParseApi({
+        text: inputText,
+        audioBase64: base64,
+        audioMimeType: file.type || 'audio/webm',
+      })
+    } catch (err) {
+      setErrorMessage(err?.message || 'Gagal membaca file audio.')
+    }
+  }
+
+  const handleParseText = async (e) => {
+    e.preventDefault()
+    if (!inputText.trim() || isParsing) return
+    await callParseApi({ text: inputText })
+  }
+
+  const updateItem = (key, patch) => {
+    setParsedItems((prev) =>
+      prev.map((item) => (item._key === key ? { ...item, ...patch } : item)),
+    )
+  }
+
+  const removeItem = (key) => {
+    setParsedItems((prev) => prev.filter((item) => item._key !== key))
+  }
+
+  const checkedItems = parsedItems.filter((i) => i.checked)
+
+  const handleSaveAll = async (e) => {
+    e.preventDefault()
+    if (!supabase || !userId || checkedItems.length === 0 || isSaving) return
+
+    // Validasi sebelum menyimpan
+    for (let i = 0; i < checkedItems.length; i += 1) {
+      const item = checkedItems[i]
+      if (item.intent === 'transaction') {
+        const amt = Number(item.amount) || 0
+        if (amt <= 0) {
+          setErrorMessage(`Item #${i + 1}: Nominal transaksi harus lebih dari 0.`)
+          return
+        }
+        if (!item.wallet_id) {
+          setErrorMessage(`Item #${i + 1}: Pilih dompet terlebih dahulu.`)
+          return
+        }
+        if (
+          item.type === 'transfer' &&
+          (!item.target_wallet_id || item.target_wallet_id === item.wallet_id)
+        ) {
+          setErrorMessage(
+            `Item #${i + 1}: Dompet tujuan transfer harus berbeda dari dompet asal.`,
+          )
+          return
+        }
+      } else if (item.intent === 'debt') {
+        if (!item.person_name?.trim()) {
+          setErrorMessage(`Item #${i + 1}: Nama orang pada utang/piutang wajib diisi.`)
+          return
+        }
+        if ((Number(item.amount) || 0) <= 0) {
+          setErrorMessage(`Item #${i + 1}: Nominal utang/piutang harus lebih dari 0.`)
+          return
+        }
+      } else if (item.intent === 'agenda') {
+        if (!item.title?.trim()) {
+          setErrorMessage(`Item #${i + 1}: Judul agenda wajib diisi.`)
+          return
+        }
+      }
     }
 
     setIsSaving(true)
     setErrorMessage('')
+    let txCount = 0
+    let debtCount = 0
+    let agendaCount = 0
+
     try {
-      const payload =
-        parsed.type === 'transfer'
-          ? {
-              user_id: userId,
-              wallet_id: parsed.wallet_id,
-              category_id: null,
-              type: 'transfer',
-              amount: numericAmount,
-              transaction_date: parsed.date || getTodayDateString(),
-              description: encodeTransferDescription(
-                parsed.target_wallet_id,
-                parsed.description,
-              ),
-              ...getWorkspaceFields(activeWorkspace, true),
-            }
-          : {
-              user_id: userId,
-              wallet_id: parsed.wallet_id,
-              category_id: parsed.category_id || null,
-              type: parsed.type,
-              amount: numericAmount,
-              transaction_date: parsed.date || getTodayDateString(),
-              description: parsed.description.trim() || null,
-              ...getWorkspaceFields(activeWorkspace, true),
-            }
+      for (const item of checkedItems) {
+        if (item.intent === 'transaction') {
+          const numericAmount = Number(item.amount) || 0
+          const payload =
+            item.type === 'transfer'
+              ? {
+                  user_id: userId,
+                  wallet_id: item.wallet_id,
+                  category_id: null,
+                  type: 'transfer',
+                  amount: numericAmount,
+                  transaction_date: item.date || getTodayDateString(),
+                  description: encodeTransferDescription(
+                    item.target_wallet_id,
+                    item.description,
+                  ),
+                  ...getWorkspaceFields(activeWorkspace, true),
+                }
+              : {
+                  user_id: userId,
+                  wallet_id: item.wallet_id,
+                  category_id: item.category_id || null,
+                  type: item.type,
+                  amount: numericAmount,
+                  transaction_date: item.date || getTodayDateString(),
+                  description: item.description.trim() || null,
+                  ...getWorkspaceFields(activeWorkspace, true),
+                }
 
-      const { data: inserted, error } = await supabase
-        .from('transactions')
-        .insert(payload)
-        .select('id')
-        .single()
-      if (error) throw error
+          const { data: inserted, error } = await supabase
+            .from('transactions')
+            .insert(payload)
+            .select('id')
+            .single()
+          if (error) throw error
+          txCount += 1
+          onTransactionCreated?.({
+            id: inserted?.id,
+            amount: numericAmount,
+            type: item.type,
+          })
+        } else if (item.intent === 'debt') {
+          const { error } = await supabase.from('debts').insert({
+            user_id: userId,
+            type: item.direction === 'payable' ? 'hutang' : 'piutang',
+            person_name: item.person_name.trim(),
+            amount: Number(item.amount) || 0,
+            paid_amount: 0,
+            source_wallet_id: null,
+            description: item.description?.trim() || null,
+            due_date: item.due_date || null,
+            status: 'unpaid',
+            ...getWorkspaceFields(activeWorkspace),
+          })
+          if (error) throw error
+          debtCount += 1
+        } else if (item.intent === 'agenda') {
+          const datePart = item.date || getTodayDateString()
+          const timePart = item.time || '09:00'
+          const dueAtIso = new Date(`${datePart}T${timePart}:00`).toISOString()
+          const { error } = await supabase.from('agendas').insert({
+            user_id: userId,
+            title: item.title.trim(),
+            notes: item.notes?.trim() || null,
+            due_at: dueAtIso,
+            priority: 'medium',
+            recurrence: 'none',
+            status: 'pending',
+          })
+          if (error) throw error
+          agendaCount += 1
+        }
+      }
 
+      const summaryParts = []
+      if (txCount > 0) summaryParts.push(`${txCount} transaksi`)
+      if (debtCount > 0) summaryParts.push(`${debtCount} utang/piutang`)
+      if (agendaCount > 0) summaryParts.push(`${agendaCount} agenda`)
+
+      setSuccessMessage(`Berhasil menyimpan ${summaryParts.join(', ')}.`)
+      setParsedItems([])
+      setTranscript('')
+      setInputText('')
       onSaved?.()
-      onTransactionCreated?.({
-        id: inserted?.id,
-        amount: numericAmount,
-        type: parsed.type,
-      })
-      onClose()
+
+      setTimeout(() => {
+        onClose()
+      }, 900)
     } catch (err) {
-      setErrorMessage(err?.message || 'Gagal menyimpan transaksi.')
+      setErrorMessage(err?.message || 'Gagal menyimpan beberapa item.')
     } finally {
       setIsSaving(false)
     }
   }
-
-  const filteredCategories = categories.filter(
-    (c) => c.type === (parsed?.type === 'income' ? 'income' : 'expense'),
-  )
 
   return (
     <div
@@ -216,7 +537,8 @@ export default function QuickAddAiModal({
       role="dialog"
       aria-modal="true"
     >
-      <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl border border-slate-200 bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom dark:border-slate-800 dark:bg-slate-900">
+      <div className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-t-3xl border border-slate-200 bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom dark:border-slate-800 dark:bg-slate-900">
+        {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
           <div className="flex items-center gap-2">
             <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400">
@@ -227,13 +549,16 @@ export default function QuickAddAiModal({
                 Catat Cepat (AI)
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Ketik atau dikte kalimat natural bahasa Indonesia
+                Suara langsung ke Gemini • Multi-transaksi, utang &amp; agenda
               </p>
             </div>
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => {
+              handleCancelRecording()
+              onClose()
+            }}
             className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
           >
             <X className="h-4 w-4" />
@@ -246,214 +571,539 @@ export default function QuickAddAiModal({
           </div>
         )}
 
-        <form onSubmit={handleParse} className="mt-4 space-y-2.5">
-          <div className="flex gap-2">
-            <input
-              type="text"
-              value={inputText}
-              onChange={(e) => setInputText(e.target.value)}
-              placeholder='Contoh: "Beli ayam goreng 25rb pakai BCA"'
-              className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
-            />
-            <button
-              type="button"
-              onClick={handleStartVoice}
-              title={
-                isSpeechSupported
-                  ? 'Input Suara (Bahasa Indonesia)'
-                  : 'Input suara tidak didukung di browser ini'
-              }
-              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition ${
-                isListening
-                  ? 'animate-pulse border-rose-500 bg-rose-500 text-white'
-                  : 'border-slate-200 bg-white text-indigo-600 hover:bg-indigo-50 dark:border-slate-700 dark:bg-slate-800 dark:text-indigo-400'
-              }`}
-            >
-              {isListening ? (
-                <MicOff className="h-4 w-4" />
-              ) : (
-                <Mic className="h-4 w-4" />
-              )}
-            </button>
+        {successMessage && (
+          <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300">
+            {successMessage}
           </div>
+        )}
+
+        {/* Kamus Alias AI (Collapsible) */}
+        <div className="mt-3 rounded-2xl border border-slate-200/80 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-800/40">
           <button
-            type="submit"
-            disabled={isParsing || !inputText.trim()}
-            className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-indigo-500 disabled:opacity-60"
+            type="button"
+            onClick={() => setShowAliasEditor((v) => !v)}
+            className="flex w-full items-center justify-between px-3 py-2 text-left text-xs font-semibold text-slate-700 dark:text-slate-200"
           >
-            {isParsing ? (
-              <>
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                <span>Memproses dengan AI...</span>
-              </>
+            <span className="inline-flex items-center gap-1.5">
+              <BookOpen className="h-3.5 w-3.5 text-indigo-500" />
+              <span>Kamus Alias AI</span>
+              {aliasRuleCount > 0 && (
+                <span className="rounded-full bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
+                  {aliasRuleCount} aturan
+                </span>
+              )}
+            </span>
+            {showAliasEditor ? (
+              <ChevronUp className="h-3.5 w-3.5 text-slate-400" />
             ) : (
-              <>
-                <Sparkles className="h-3.5 w-3.5" />
-                <span>Analisis Kalimat</span>
-              </>
+              <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
             )}
           </button>
-        </form>
+          {showAliasEditor && (
+            <div className="border-t border-slate-200/70 px-3 py-2.5 dark:border-slate-700/60">
+              <p className="mb-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                Tulis kebiasaan pribadi per baris agar AI otomatis mencocokkan
+                dompet &amp; kategori:
+              </p>
+              <textarea
+                rows={3}
+                value={aliases}
+                onChange={(e) => handleAliasChange(e.target.value)}
+                placeholder={DEFAULT_ALIAS_PLACEHOLDER}
+                className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+              />
+            </div>
+          )}
+        </div>
 
-        {parsed && (
-          <form
-            onSubmit={handleSaveParsed}
-            className="mt-4 space-y-3 rounded-2xl border border-emerald-200/80 bg-emerald-50/40 p-3.5 dark:border-emerald-500/30 dark:bg-emerald-500/5"
-          >
-            <p className="text-[11px] font-bold tracking-wide text-emerald-700 uppercase dark:text-emerald-300">
-              Pratinjau Hasil AI (Bisa Diedit)
-            </p>
-
-            <div className="grid grid-cols-3 gap-1.5">
-              {['expense', 'income', 'transfer'].map((t) => (
+        {/* Input Suara Langsung (MediaRecorder) + Teks */}
+        <form onSubmit={handleParseText} className="mt-3 space-y-2.5">
+          {isRecording ? (
+            <div className="flex flex-col gap-2 rounded-2xl border border-rose-200 bg-rose-50/70 p-3 dark:border-rose-500/30 dark:bg-rose-500/10">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-rose-500" />
+                  <span className="text-xs font-bold text-rose-700 dark:text-rose-300">
+                    Merekam suara... {formatDuration(recordSeconds)}
+                  </span>
+                </div>
                 <button
-                  key={t}
                   type="button"
-                  onClick={() => setParsed((p) => ({ ...p, type: t }))}
-                  className={`rounded-lg py-1.5 text-[11px] font-semibold transition ${
-                    parsed.type === t
-                      ? 'bg-slate-900 text-white dark:bg-emerald-600'
-                      : 'bg-white text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                  }`}
+                  onClick={handleCancelRecording}
+                  className="text-[11px] font-semibold text-slate-500 hover:text-slate-700 dark:text-slate-400"
                 >
-                  {t === 'expense'
-                    ? 'Pengeluaran'
-                    : t === 'income'
-                      ? 'Pemasukan'
-                      : 'Transfer'}
+                  Batal
                 </button>
-              ))}
+              </div>
+              <button
+                type="button"
+                onClick={handleStopAndProcess}
+                className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-rose-600 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-rose-500"
+              >
+                <Square className="h-3.5 w-3.5 fill-current" />
+                <span>Stop &amp; Proses dengan AI</span>
+              </button>
             </div>
-
-            <div>
-              <label className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                Nominal (Rp)
-              </label>
-              <input
-                type="text"
-                inputMode="numeric"
-                required
-                value={formatNumberInput(parsed.amount)}
-                onChange={(e) =>
-                  setParsed((p) => ({
-                    ...p,
-                    amount: e.target.value.replace(/\D/g, ''),
-                  }))
-                }
-                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-              />
-              {Number(parsed.amount) > 0 && (
-                <p className="mt-1 text-[10px] font-medium text-emerald-700 dark:text-emerald-400">
-                  Terbaca: {terbilangRupiah(Number(parsed.amount))}
-                </p>
-              )}
-            </div>
-
-            <div>
-              <label className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                Keterangan
-              </label>
-              <input
-                type="text"
-                value={parsed.description}
-                onChange={(e) =>
-                  setParsed((p) => ({ ...p, description: e.target.value }))
-                }
-                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-              />
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                  {parsed.type === 'transfer' ? 'Dompet Asal' : 'Dompet'}
-                </label>
-                <select
-                  required
-                  value={parsed.wallet_id}
-                  onChange={(e) =>
-                    setParsed((p) => ({ ...p, wallet_id: e.target.value }))
-                  }
-                  className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+          ) : (
+            <>
+              <div className="flex gap-2">
+                <textarea
+                  rows={2}
+                  value={inputText}
+                  onChange={(e) => setInputText(e.target.value)}
+                  placeholder='Contoh: "Ngopi ceban QRIS, bensin selawe, sama ingetin besok jam 10 rapat"'
+                  className="flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+                <button
+                  type="button"
+                  disabled={isParsing}
+                  onClick={handleStartRecording}
+                  title="Rekam Suara Langsung ke Gemini AI"
+                  className="flex w-12 shrink-0 flex-col items-center justify-center gap-0.5 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-600 transition hover:bg-indigo-100 disabled:opacity-50 dark:border-indigo-500/30 dark:bg-indigo-500/15 dark:text-indigo-300 dark:hover:bg-indigo-500/25"
                 >
-                  {wallets.map((w) => (
-                    <option key={w.id} value={w.id}>
-                      {w.name}
-                    </option>
-                  ))}
-                </select>
+                  <Mic className="h-4 w-4" />
+                  <span className="text-[9px] font-bold">Rekam</span>
+                </button>
               </div>
 
-              {parsed.type === 'transfer' ? (
-                <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                    Dompet Tujuan
-                  </label>
-                  <select
-                    required
-                    value={parsed.target_wallet_id}
-                    onChange={(e) =>
-                      setParsed((p) => ({
-                        ...p,
-                        target_wallet_id: e.target.value,
-                      }))
-                    }
-                    className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+              {micDenied && (
+                <div className="flex items-center justify-between rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300">
+                  <span>Alternatif: unggah file rekaman audio</span>
+                  <button
+                    type="button"
+                    onClick={() => audioFileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-500"
                   >
-                    {wallets.map((w) => (
-                      <option key={w.id} value={w.id}>
-                        {w.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              ) : (
-                <div>
-                  <label className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                    Kategori
-                  </label>
-                  <select
-                    value={parsed.category_id}
-                    onChange={(e) =>
-                      setParsed((p) => ({ ...p, category_id: e.target.value }))
-                    }
-                    className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-                  >
-                    <option value="">Pilih Kategori</option>
-                    {filteredCategories.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
+                    <Upload className="h-3 w-3" />
+                    <span>Pilih Audio</span>
+                  </button>
+                  <input
+                    ref={audioFileInputRef}
+                    type="file"
+                    accept="audio/*"
+                    onChange={handleUploadAudioFile}
+                    className="hidden"
+                  />
                 </div>
               )}
-            </div>
 
-            <div>
-              <label className="mb-1 block text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                Tanggal
-              </label>
-              <input
-                type="date"
-                required
-                value={parsed.date}
-                onChange={(e) =>
-                  setParsed((p) => ({ ...p, date: e.target.value }))
-                }
-                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-              />
+              <button
+                type="submit"
+                disabled={isParsing || !inputText.trim()}
+                className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-indigo-500 disabled:opacity-60"
+              >
+                {isParsing ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>Memproses dengan Gemini AI...</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>Analisis Kalimat</span>
+                  </>
+                )}
+              </button>
+            </>
+          )}
+        </form>
+
+        {/* Pratinjau Multi-Item & Multi-Intent */}
+        {parsedItems.length > 0 && (
+          <form onSubmit={handleSaveAll} className="mt-4 space-y-3">
+            {transcript && (
+              <div className="rounded-xl border border-indigo-200/70 bg-indigo-50/50 px-3 py-2 text-[11px] text-indigo-800 dark:border-indigo-500/30 dark:bg-indigo-500/10 dark:text-indigo-200">
+                <span className="font-bold">Dipahami AI:</span> &ldquo;
+                {transcript}&rdquo;
+              </div>
+            )}
+
+            <div className="space-y-2.5">
+              {parsedItems.map((item) => {
+                const isTx = item.intent === 'transaction'
+                const isDebt = item.intent === 'debt'
+                const filteredCategories = categories.filter(
+                  (c) =>
+                    c.type === (item.type === 'income' ? 'income' : 'expense'),
+                )
+
+                return (
+                  <div
+                    key={item._key}
+                    className={`rounded-2xl border p-3 transition ${
+                      item.checked
+                        ? 'border-emerald-200/80 bg-emerald-50/30 dark:border-emerald-500/30 dark:bg-emerald-500/5'
+                        : 'border-slate-200 bg-slate-50/50 opacity-60 dark:border-slate-800 dark:bg-slate-800/30'
+                    }`}
+                  >
+                    {/* Card Top Bar */}
+                    <div className="mb-2.5 flex items-center justify-between gap-2">
+                      <label className="flex cursor-pointer items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={item.checked}
+                          onChange={(e) =>
+                            updateItem(item._key, { checked: e.target.checked })
+                          }
+                          className="h-4 w-4 rounded border-slate-300 accent-emerald-600"
+                        />
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                            isTx
+                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                              : isDebt
+                                ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'
+                                : 'bg-sky-100 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300'
+                          }`}
+                        >
+                          {isTx ? (
+                            <>
+                              <Wallet className="h-3 w-3" />
+                              <span>Transaksi</span>
+                            </>
+                          ) : isDebt ? (
+                            <>
+                              <HandCoins className="h-3 w-3" />
+                              <span>Utang / Piutang</span>
+                            </>
+                          ) : (
+                            <>
+                              <CalendarClock className="h-3 w-3" />
+                              <span>Agenda</span>
+                            </>
+                          )}
+                        </span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => removeItem(item._key)}
+                        aria-label="Hapus item"
+                        className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/10"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+
+                    {/* Fields: Transaction */}
+                    {isTx && (
+                      <div className="space-y-2.5">
+                        <div className="grid grid-cols-3 gap-1">
+                          {['expense', 'income', 'transfer'].map((t) => (
+                            <button
+                              key={t}
+                              type="button"
+                              onClick={() => updateItem(item._key, { type: t })}
+                              className={`rounded-lg py-1 text-[11px] font-semibold transition ${
+                                item.type === t
+                                  ? 'bg-slate-900 text-white dark:bg-emerald-600'
+                                  : 'bg-white text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                              }`}
+                            >
+                              {t === 'expense'
+                                ? 'Pengeluaran'
+                                : t === 'income'
+                                  ? 'Pemasukan'
+                                  : 'Transfer'}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="mb-0.5 block text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                              Nominal (Rp)
+                            </label>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              value={formatNumberInput(item.amount)}
+                              onChange={(e) =>
+                                updateItem(item._key, {
+                                  amount: e.target.value.replace(/\D/g, ''),
+                                })
+                              }
+                              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                            />
+                            {Number(item.amount) > 0 && (
+                              <p className="mt-0.5 truncate text-[10px] text-emerald-700 dark:text-emerald-400">
+                                {terbilangRupiah(Number(item.amount))}
+                              </p>
+                            )}
+                          </div>
+                          <div>
+                            <label className="mb-0.5 block text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                              Tanggal
+                            </label>
+                            <input
+                              type="date"
+                              value={item.date}
+                              onChange={(e) =>
+                                updateItem(item._key, { date: e.target.value })
+                              }
+                              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="mb-0.5 block text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                            Keterangan
+                          </label>
+                          <input
+                            type="text"
+                            value={item.description}
+                            onChange={(e) =>
+                              updateItem(item._key, {
+                                description: e.target.value,
+                              })
+                            }
+                            className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="mb-0.5 block text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                              {item.type === 'transfer'
+                                ? 'Dompet Asal'
+                                : 'Dompet'}
+                            </label>
+                            <select
+                              value={item.wallet_id}
+                              onChange={(e) =>
+                                updateItem(item._key, {
+                                  wallet_id: e.target.value,
+                                })
+                              }
+                              className="w-full rounded-xl border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                            >
+                              {wallets.map((w) => (
+                                <option key={w.id} value={w.id}>
+                                  {w.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          {item.type === 'transfer' ? (
+                            <div>
+                              <label className="mb-0.5 block text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                                Dompet Tujuan
+                              </label>
+                              <select
+                                value={item.target_wallet_id}
+                                onChange={(e) =>
+                                  updateItem(item._key, {
+                                    target_wallet_id: e.target.value,
+                                  })
+                                }
+                                className="w-full rounded-xl border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                              >
+                                {wallets.map((w) => (
+                                  <option key={w.id} value={w.id}>
+                                    {w.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          ) : (
+                            <div>
+                              <label className="mb-0.5 block text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                                Kategori
+                              </label>
+                              <select
+                                value={item.category_id}
+                                onChange={(e) =>
+                                  updateItem(item._key, {
+                                    category_id: e.target.value,
+                                  })
+                                }
+                                className="w-full rounded-xl border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                              >
+                                <option value="">Pilih Kategori</option>
+                                {filteredCategories.map((c) => (
+                                  <option key={c.id} value={c.id}>
+                                    {c.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Fields: Debt */}
+                    {isDebt && (
+                      <div className="space-y-2.5">
+                        <div className="grid grid-cols-2 gap-1">
+                          {[
+                            { id: 'receivable', label: 'Piutang (Orang Utang)' },
+                            { id: 'payable', label: 'Utang (Saya Utang)' },
+                          ].map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() =>
+                                updateItem(item._key, { direction: opt.id })
+                              }
+                              className={`rounded-lg py-1 text-[11px] font-semibold transition ${
+                                item.direction === opt.id
+                                  ? 'bg-amber-600 text-white'
+                                  : 'bg-white text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="mb-0.5 block text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                              Nama Orang
+                            </label>
+                            <input
+                              type="text"
+                              value={item.person_name}
+                              onChange={(e) =>
+                                updateItem(item._key, {
+                                  person_name: e.target.value,
+                                })
+                              }
+                              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-0.5 block text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                              Nominal (Rp)
+                            </label>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              value={formatNumberInput(item.amount)}
+                              onChange={(e) =>
+                                updateItem(item._key, {
+                                  amount: e.target.value.replace(/\D/g, ''),
+                                })
+                              }
+                              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                            />
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="mb-0.5 block text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                              Keterangan
+                            </label>
+                            <input
+                              type="text"
+                              value={item.description}
+                              onChange={(e) =>
+                                updateItem(item._key, {
+                                  description: e.target.value,
+                                })
+                              }
+                              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-0.5 block text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                              Jatuh Tempo
+                            </label>
+                            <input
+                              type="date"
+                              value={item.due_date || ''}
+                              onChange={(e) =>
+                                updateItem(item._key, {
+                                  due_date: e.target.value,
+                                })
+                              }
+                              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Fields: Agenda */}
+                    {item.intent === 'agenda' && (
+                      <div className="space-y-2.5">
+                        <div>
+                          <label className="mb-0.5 block text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                            Judul Agenda
+                          </label>
+                          <input
+                            type="text"
+                            value={item.title}
+                            onChange={(e) =>
+                              updateItem(item._key, { title: e.target.value })
+                            }
+                            className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                          />
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="mb-0.5 block text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                              Tanggal
+                            </label>
+                            <input
+                              type="date"
+                              value={item.date}
+                              onChange={(e) =>
+                                updateItem(item._key, { date: e.target.value })
+                              }
+                              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-0.5 block text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                              Jam
+                            </label>
+                            <input
+                              type="time"
+                              value={item.time || '09:00'}
+                              onChange={(e) =>
+                                updateItem(item._key, { time: e.target.value })
+                              }
+                              className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <label className="mb-0.5 block text-[10px] font-semibold text-slate-600 dark:text-slate-400">
+                            Catatan
+                          </label>
+                          <input
+                            type="text"
+                            value={item.notes || ''}
+                            onChange={(e) =>
+                              updateItem(item._key, { notes: e.target.value })
+                            }
+                            className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
             </div>
 
             <button
               type="submit"
-              disabled={isSaving}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-2.5 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-60"
+              disabled={isSaving || checkedItems.length === 0}
+              className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-600 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-500 disabled:opacity-60"
             >
               {isSaving ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <span>Menyimpan {checkedItems.length} item...</span>
+                </>
               ) : (
-                <span>Simpan Transaksi</span>
+                <>
+                  <CheckSquare className="h-3.5 w-3.5" />
+                  <span>Simpan Semua ({checkedItems.length} Item)</span>
+                </>
               )}
             </button>
           </form>
