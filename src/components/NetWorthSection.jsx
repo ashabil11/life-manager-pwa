@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   AlertCircle,
+  CheckCircle2,
+  Coins,
   Edit3,
   Landmark,
   Loader2,
   Plus,
   RefreshCw,
   Trash2,
+  TrendingDown,
+  TrendingUp,
   X,
 } from 'lucide-react'
 import {
@@ -26,6 +30,43 @@ const ASSET_CATEGORIES = [
   'Lainnya',
 ]
 
+const GOLD_PRICE_SOURCES = [
+  { id: 'antam_buyback', label: 'Buyback Antam (Default)', short: 'Buyback Antam' },
+  { id: 'antam_sell', label: 'Harga Jual Antam', short: 'Jual Antam' },
+  { id: 'global_spot', label: 'Emas Global (XAU/IDR)', short: 'Emas Global' },
+]
+
+function getPriceSourceShortLabel(sourceId) {
+  return (
+    GOLD_PRICE_SOURCES.find((s) => s.id === sourceId)?.short || 'Buyback Antam'
+  )
+}
+
+function formatWibUpdatedAt(isoStr) {
+  if (!isoStr) return ''
+  const d = new Date(isoStr)
+  if (Number.isNaN(d.getTime())) return ''
+  const datePart = new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'Asia/Jakarta',
+    day: '2-digit',
+    month: 'short',
+  }).format(d)
+  const timePart = new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'Asia/Jakarta',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  })
+    .format(d)
+    .replace('.', ':')
+  return `${datePart}, ${timePart} WIB`
+}
+
+function formatPercent(pct) {
+  const sign = pct > 0 ? '+' : ''
+  return `${sign}${pct.toFixed(1).replace('.', ',')}%`
+}
+
 export default function NetWorthSection({ userId, hideBalances = false }) {
   const { activeWorkspace } = useWorkspace()
   const [assets, setAssets] = useState([])
@@ -33,6 +74,12 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
   const [totalUnpaidDebt, setTotalUnpaidDebt] = useState(0)
   const [isLoading, setIsLoading] = useState(true)
   const [errorMessage, setErrorMessage] = useState('')
+  const [toastMessage, setToastMessage] = useState('')
+
+  // Auto-Update Harga Emas
+  const [isRefreshingGold, setIsRefreshingGold] = useState(false)
+  const [goldPricesPreview, setGoldPricesPreview] = useState(null)
+  const [isLoadingGoldPreview, setIsLoadingGoldPreview] = useState(false)
 
   // Modal Tambah / Edit Aset
   const [isModalOpen, setIsModalOpen] = useState(false)
@@ -40,6 +87,10 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
   const [assetName, setAssetName] = useState('')
   const [assetCategory, setAssetCategory] = useState('Emas')
   const [assetValue, setAssetValue] = useState('')
+  const [assetPurchasePrice, setAssetPurchasePrice] = useState('')
+  const [assetWeightGrams, setAssetWeightGrams] = useState('')
+  const [assetAutoUpdate, setAssetAutoUpdate] = useState(true)
+  const [assetPriceSource, setAssetPriceSource] = useState('antam_buyback')
   const [assetNotes, setAssetNotes] = useState('')
   const [isSaving, setIsSaving] = useState(false)
 
@@ -138,19 +189,127 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
     fetchNetWorthData()
   }, [fetchNetWorthData])
 
+  const fetchGoldPreview = useCallback(async () => {
+    if (!supabase) return
+    setIsLoadingGoldPreview(true)
+    try {
+      const { data: sessionData } = await supabase.auth.getSession()
+      const token = sessionData?.session?.access_token
+      if (!token) return
+      const res = await fetch('/api/assets/update-gold-price', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ previewOnly: true }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (res.ok && data?.prices) {
+        setGoldPricesPreview(data.prices)
+      }
+    } catch {
+      // Abaikan jika offline
+    } finally {
+      setIsLoadingGoldPreview(false)
+    }
+  }, [])
+
+  const handleManualGoldUpdate = async () => {
+    if (!supabase || isRefreshingGold) return
+    setIsRefreshingGold(true)
+    setErrorMessage('')
+    setToastMessage('')
+    try {
+      const { data: sessionData } = await supabase.auth.getSession()
+      const token = sessionData?.session?.access_token
+      if (!token) throw new Error('Sesi login tidak ditemukan.')
+
+      const res = await fetch('/api/assets/update-gold-price', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({}),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        throw new Error(data?.error || 'Gagal memperbarui harga emas.')
+      }
+      if (data?.prices) {
+        setGoldPricesPreview(data.prices)
+      }
+      await fetchNetWorthData()
+      const sourceNote =
+        data.actualSource === 'global_spot_fallback'
+          ? ' (fallback Emas Global)'
+          : ''
+      setToastMessage(
+        `Harga emas diperbarui (${data.updatedCount || 0} aset)${sourceNote}. Buyback: ${formatRupiah(data.prices?.antam_buyback || 0)}/gr.`,
+      )
+    } catch (err) {
+      setErrorMessage(err?.message || 'Gagal memperbarui harga emas.')
+    } finally {
+      setIsRefreshingGold(false)
+    }
+  }
+
   const totalAssets = useMemo(
     () => assets.reduce((sum, a) => sum + (Number(a.current_value) || 0), 0),
     [assets],
   )
   const netWorth = totalCash + totalAssets - totalUnpaidDebt
 
+  // Ringkasan Portofolio (Total Modal & Profit/Loss dari aset yang memiliki modal)
+  const portfolioStats = useMemo(() => {
+    let totalPurchase = 0
+    let currentOfTracked = 0
+    let trackedCount = 0
+    for (const a of assets) {
+      const purchase = Number(a.purchase_price) || 0
+      if (purchase > 0) {
+        totalPurchase += purchase
+        currentOfTracked += Number(a.current_value) || 0
+        trackedCount += 1
+      }
+    }
+    const profit = currentOfTracked - totalPurchase
+    const profitPct = totalPurchase > 0 ? (profit / totalPurchase) * 100 : 0
+    return { totalPurchase, profit, profitPct, trackedCount }
+  }, [assets])
+
+  const latestGoldUpdatedAt = useMemo(() => {
+    let latest = null
+    for (const a of assets) {
+      if (a.price_updated_at) {
+        if (!latest || new Date(a.price_updated_at) > new Date(latest)) {
+          latest = a.price_updated_at
+        }
+      }
+    }
+    return latest
+  }, [assets])
+
+  const hasAutoGoldAsset = useMemo(
+    () => assets.some((a) => a.auto_update_price && Number(a.weight_grams) > 0),
+    [assets],
+  )
+
   const openAddModal = () => {
     setEditingAsset(null)
     setAssetName('')
     setAssetCategory('Emas')
     setAssetValue('')
+    setAssetPurchasePrice('')
+    setAssetWeightGrams('')
+    setAssetAutoUpdate(true)
+    setAssetPriceSource('antam_buyback')
     setAssetNotes('')
     setIsModalOpen(true)
+    if (!goldPricesPreview) {
+      fetchGoldPreview()
+    }
   }
 
   const openEditModal = (asset) => {
@@ -158,16 +317,50 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
     setAssetName(asset.name || '')
     setAssetCategory(asset.category || 'Lainnya')
     setAssetValue(String(asset.current_value ?? ''))
+    setAssetPurchasePrice(
+      asset.purchase_price ? String(asset.purchase_price) : '',
+    )
+    setAssetWeightGrams(asset.weight_grams ? String(asset.weight_grams) : '')
+    setAssetAutoUpdate(Boolean(asset.auto_update_price))
+    setAssetPriceSource(asset.price_source || 'antam_buyback')
     setAssetNotes(asset.notes || '')
     setIsModalOpen(true)
+    if (asset.category === 'Emas' && !goldPricesPreview) {
+      fetchGoldPreview()
+    }
   }
+
+  // Hitung nilai otomatis saat kategori Emas + auto-update aktif
+  const activePreviewPricePerGram =
+    goldPricesPreview?.[assetPriceSource] ||
+    (editingAsset?.last_price_per_gram
+      ? Number(editingAsset.last_price_per_gram)
+      : 0)
+
+  const isGoldAutoMode = assetCategory === 'Emas' && assetAutoUpdate
+  const computedGoldValue = useMemo(() => {
+    if (!isGoldAutoMode) return null
+    const grams = Number(assetWeightGrams) || 0
+    if (grams > 0 && activePreviewPricePerGram > 0) {
+      return Math.round(grams * activePreviewPricePerGram)
+    }
+    return null
+  }, [isGoldAutoMode, assetWeightGrams, activePreviewPricePerGram])
 
   const handleSaveAsset = async (e) => {
     e.preventDefault()
     if (!supabase || !userId || isSaving) return
     const trimmedName = assetName.trim()
-    const numVal = Number(assetValue) || 0
     if (!trimmedName) return
+
+    const isGold = assetCategory === 'Emas'
+    const grams = isGold ? Number(assetWeightGrams) || null : null
+    const finalAutoUpdate = isGold && assetAutoUpdate && Boolean(grams && grams > 0)
+    const numVal =
+      finalAutoUpdate && computedGoldValue !== null
+        ? computedGoldValue
+        : Number(assetValue) || 0
+    const purchaseVal = Number(assetPurchasePrice) || 0
 
     setIsSaving(true)
     setErrorMessage('')
@@ -176,8 +369,17 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
         name: trimmedName,
         category: assetCategory,
         current_value: numVal,
+        purchase_price: purchaseVal,
+        weight_grams: grams,
+        auto_update_price: finalAutoUpdate,
+        price_source: isGold ? assetPriceSource : null,
         notes: assetNotes.trim() || null,
       }
+      if (finalAutoUpdate && activePreviewPricePerGram > 0) {
+        payload.last_price_per_gram = activePreviewPricePerGram
+        payload.price_updated_at = new Date().toISOString()
+      }
+
       if (editingAsset) {
         const { error } = await supabase
           .from('assets')
@@ -248,10 +450,17 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
       {errorMessage && (
         <div
           role="alert"
-          className="flex items-start gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700"
+          className="flex items-start gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"
         >
-          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
           <span>{errorMessage}</span>
+        </div>
+      )}
+
+      {toastMessage && (
+        <div className="flex items-start gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300">
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          <span>{toastMessage}</span>
         </div>
       )}
 
@@ -288,97 +497,213 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
             </p>
           </div>
         </div>
+
+        {/* Ringkasan Portofolio Aset (Modal vs Profit/Loss) */}
+        {portfolioStats.trackedCount > 0 && (
+          <div className="mt-3 grid grid-cols-2 gap-2 rounded-xl border border-slate-800 bg-slate-800/40 p-3 sm:grid-cols-3">
+            <div>
+              <p className="text-[10px] text-slate-400">Total Nilai Aset</p>
+              <p className="mt-0.5 truncate text-xs font-bold text-white">
+                {displayMoney(totalAssets)}
+              </p>
+            </div>
+            <div>
+              <p className="text-[10px] text-slate-400">Total Modal</p>
+              <p className="mt-0.5 truncate text-xs font-bold text-slate-200">
+                {displayMoney(portfolioStats.totalPurchase)}
+              </p>
+            </div>
+            <div className="col-span-2 sm:col-span-1">
+              <p className="text-[10px] text-slate-400">
+                Keuntungan / Kerugian
+              </p>
+              <p
+                className={`mt-0.5 inline-flex items-center gap-1 text-xs font-bold ${
+                  portfolioStats.profit >= 0
+                    ? 'text-emerald-300'
+                    : 'text-rose-300'
+                }`}
+              >
+                {portfolioStats.profit >= 0 ? (
+                  <TrendingUp className="h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <TrendingDown className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span>
+                  {portfolioStats.profit >= 0 ? '+' : ''}
+                  {displayMoney(portfolioStats.profit)} (
+                  {formatPercent(portfolioStats.profitPct)})
+                </span>
+              </p>
+            </div>
+          </div>
+        )}
       </div>
 
-      {/* Daftar Aset */}
-      <div className="flex items-center justify-between gap-2">
+      {/* Header Daftar Aset + Tombol Update Harga Emas */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="text-sm font-bold text-slate-900">Daftar Aset Saya</h3>
-          <p className="text-[11px] text-slate-400">
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+            Daftar Aset Saya
+          </h3>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
             {assets.length} aset tercatat
+            {latestGoldUpdatedAt
+              ? ` • Update terakhir: ${formatWibUpdatedAt(latestGoldUpdatedAt)}`
+              : ''}
           </p>
         </div>
-        <button
-          id="add-asset-button"
-          type="button"
-          onClick={openAddModal}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          <span>Aset</span>
-        </button>
+        <div className="flex items-center gap-2">
+          {hasAutoGoldAsset && (
+            <button
+              type="button"
+              disabled={isRefreshingGold}
+              onClick={handleManualGoldUpdate}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 transition hover:bg-amber-100 disabled:opacity-60 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300 dark:hover:bg-amber-500/25"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${isRefreshingGold ? 'animate-spin' : ''}`}
+              />
+              <span>Update Harga Emas</span>
+            </button>
+          )}
+          <button
+            id="add-asset-button"
+            type="button"
+            onClick={openAddModal}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-emerald-600 dark:hover:bg-emerald-500"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>Aset</span>
+          </button>
+        </div>
       </div>
 
       {assets.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-xs text-slate-400">
+        <div className="rounded-2xl border border-dashed border-slate-200 bg-white px-4 py-10 text-center text-xs text-slate-400 dark:border-slate-800 dark:bg-slate-900/60">
           Belum ada aset tercatat (Emas, Reksadana, Saham, Dana Darurat,
           Properti, dll).
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          {assets.map((asset) => (
-            <div
-              key={asset.id}
-              className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-2xs"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex min-w-0 items-start gap-2.5">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-700">
-                    <Landmark className="h-4 w-4" />
+          {assets.map((asset) => {
+            const currentVal = Number(asset.current_value) || 0
+            const purchaseVal = Number(asset.purchase_price) || 0
+            const hasPurchase = purchaseVal > 0
+            const profit = currentVal - purchaseVal
+            const profitPct = hasPurchase ? (profit / purchaseVal) * 100 : 0
+            const isGoldAuto =
+              asset.auto_update_price && Number(asset.weight_grams) > 0
+
+            return (
+              <div
+                key={asset.id}
+                className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-2xs dark:border-slate-800 dark:bg-slate-900/90"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex min-w-0 items-start gap-2.5">
+                    <div
+                      className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                        asset.category === 'Emas'
+                          ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'
+                          : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                      }`}
+                    >
+                      {asset.category === 'Emas' ? (
+                        <Coins className="h-4 w-4" />
+                      ) : (
+                        <Landmark className="h-4 w-4" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="inline-block rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                          {asset.category || 'Lainnya'}
+                        </span>
+                        {isGoldAuto && (
+                          <span className="inline-block rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">
+                            Auto-Update
+                          </span>
+                        )}
+                      </div>
+                      <h4 className="mt-1 truncate text-sm font-bold text-slate-900 dark:text-white">
+                        {asset.name}
+                      </h4>
+                      {isGoldAuto && (
+                        <p className="mt-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                          {asset.weight_grams} gr
+                          {asset.last_price_per_gram
+                            ? ` • ${displayMoney(asset.last_price_per_gram)}/gr (${getPriceSourceShortLabel(asset.price_source)})`
+                            : ` • ${getPriceSourceShortLabel(asset.price_source)}`}
+                        </p>
+                      )}
+                      {asset.notes && (
+                        <p className="truncate text-xs text-slate-400">
+                          {asset.notes}
+                        </p>
+                      )}
+                    </div>
                   </div>
-                  <div className="min-w-0">
-                    <span className="inline-block rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
-                      {asset.category || 'Lainnya'}
-                    </span>
-                    <h4 className="mt-1 truncate text-sm font-bold text-slate-900">
-                      {asset.name}
-                    </h4>
-                    {asset.notes && (
-                      <p className="truncate text-xs text-slate-400">
-                        {asset.notes}
-                      </p>
+
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => openEditModal(asset)}
+                      aria-label={`Edit aset ${asset.name}`}
+                      className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteAsset(asset.id)}
+                      aria-label={`Hapus aset ${asset.name}`}
+                      className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/10"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Nilai & Profit/Loss */}
+                <div className="mt-3 flex flex-wrap items-end justify-between gap-2">
+                  <div>
+                    <p className="text-base font-bold text-slate-900 dark:text-white">
+                      {displayMoney(currentVal)}
+                    </p>
+                    {hasPurchase && (
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span className="text-slate-500 dark:text-slate-400">
+                          Modal: {displayMoney(purchaseVal)}
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            profit >= 0
+                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                              : 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
+                          }`}
+                        >
+                          {profit >= 0 ? '+' : ''}
+                          {displayMoney(profit)} ({formatPercent(profitPct)})
+                        </span>
+                      </div>
                     )}
                   </div>
-                </div>
-
-                <div className="flex items-center gap-1">
                   <button
                     type="button"
-                    onClick={() => openEditModal(asset)}
-                    aria-label={`Edit aset ${asset.name}`}
-                    className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    onClick={() => {
+                      setUpdatingAsset(asset)
+                      setQuickValue(String(asset.current_value ?? 0))
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
                   >
-                    <Edit3 className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteAsset(asset.id)}
-                    aria-label={`Hapus aset ${asset.name}`}
-                    className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
+                    <RefreshCw className="h-3 w-3" />
+                    <span>Update Nilai</span>
                   </button>
                 </div>
               </div>
-
-              <div className="mt-3 flex items-center justify-between gap-2">
-                <p className="text-base font-bold text-slate-900">
-                  {displayMoney(asset.current_value)}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setUpdatingAsset(asset)
-                    setQuickValue(String(asset.current_value ?? 0))
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
-                >
-                  <RefreshCw className="h-3 w-3" />
-                  <span>Update Nilai</span>
-                </button>
-              </div>
-            </div>
-          ))}
+            )
+          })}
         </div>
       )}
 
@@ -389,22 +714,22 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
           role="dialog"
           aria-modal="true"
         >
-          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h3 className="text-base font-bold text-slate-900">
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl border border-slate-200 bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
+              <h3 className="text-base font-bold text-slate-900 dark:text-white">
                 {editingAsset ? 'Edit Aset' : 'Tambah Aset Baru'}
               </h3>
               <button
                 type="button"
                 onClick={() => setIsModalOpen(false)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
             <form onSubmit={handleSaveAsset} className="mt-4 space-y-3.5">
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
                   Nama Aset
                 </label>
                 <input
@@ -413,18 +738,25 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
                   value={assetName}
                   onChange={(e) => setAssetName(e.target.value)}
                   placeholder="Contoh: Emas Antam 5gr, Bibit RDPU"
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                 />
               </div>
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
                     Kategori
                   </label>
                   <select
                     value={assetCategory}
-                    onChange={(e) => setAssetCategory(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-medium text-slate-900 focus:border-slate-900 focus:outline-none"
+                    onChange={(e) => {
+                      const nextCat = e.target.value
+                      setAssetCategory(nextCat)
+                      if (nextCat === 'Emas' && !goldPricesPreview) {
+                        fetchGoldPreview()
+                      }
+                    }}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-xs font-medium text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                   >
                     {ASSET_CATEGORIES.map((cat) => (
                       <option key={cat} value={cat}>
@@ -434,22 +766,124 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-600">
-                    Nilai Saat Ini (Rp)
+                  <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                    Modal / Harga Beli (Rp)
                   </label>
                   <input
                     type="number"
                     min="0"
-                    required
-                    value={assetValue}
-                    onChange={(e) => setAssetValue(e.target.value)}
-                    placeholder="5000000"
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none"
+                    value={assetPurchasePrice}
+                    onChange={(e) => setAssetPurchasePrice(e.target.value)}
+                    placeholder="Opsional"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                   />
                 </div>
               </div>
+
+              {/* Khusus Kategori Emas */}
+              {assetCategory === 'Emas' && (
+                <div className="space-y-3 rounded-2xl border border-amber-200/80 bg-amber-50/50 p-3 dark:border-amber-500/30 dark:bg-amber-500/10">
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                        Berat Emas (gram)
+                      </label>
+                      <input
+                        type="number"
+                        step="any"
+                        min="0"
+                        value={assetWeightGrams}
+                        onChange={(e) => setAssetWeightGrams(e.target.value)}
+                        placeholder="Misal: 0.5, 1, 2.5"
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-900 focus:border-amber-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                        Acuan Harga
+                      </label>
+                      <select
+                        value={assetPriceSource}
+                        onChange={(e) => setAssetPriceSource(e.target.value)}
+                        className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-900 focus:border-amber-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                      >
+                        {GOLD_PRICE_SOURCES.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <label className="flex cursor-pointer items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-800 dark:text-amber-200">
+                      Auto-Update Harga Harian
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={assetAutoUpdate}
+                      onChange={(e) => setAssetAutoUpdate(e.target.checked)}
+                      className="h-4 w-4 rounded border-slate-300 accent-amber-600"
+                    />
+                  </label>
+
+                  {assetAutoUpdate && (
+                    <div className="rounded-xl bg-white/80 px-3 py-2 text-[11px] text-slate-700 dark:bg-slate-900/70 dark:text-slate-300">
+                      {isLoadingGoldPreview ? (
+                        <span className="inline-flex items-center gap-1.5">
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                          Mengambil harga emas terbaru...
+                        </span>
+                      ) : activePreviewPricePerGram > 0 ? (
+                        <div className="flex items-center justify-between gap-2">
+                          <span>
+                            Harga acuan:{' '}
+                            <strong>
+                              {formatRupiah(activePreviewPricePerGram)}/gr
+                            </strong>
+                          </span>
+                          {computedGoldValue !== null && (
+                            <span className="font-bold text-emerald-700 dark:text-emerald-300">
+                              = {formatRupiah(computedGoldValue)}
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <span>
+                          Harga emas akan dihitung otomatis saat update harian.
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Nilai Saat Ini (Rp)
+                  {isGoldAutoMode && computedGoldValue !== null
+                    ? ' (Otomatis)'
+                    : ''}
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  required={!isGoldAutoMode || computedGoldValue === null}
+                  disabled={isGoldAutoMode && computedGoldValue !== null}
+                  value={
+                    isGoldAutoMode && computedGoldValue !== null
+                      ? String(computedGoldValue)
+                      : assetValue
+                  }
+                  onChange={(e) => setAssetValue(e.target.value)}
+                  placeholder="5000000"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none disabled:opacity-70 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
                   Catatan (Opsional)
                 </label>
                 <input
@@ -457,13 +891,13 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
                   value={assetNotes}
                   onChange={(e) => setAssetNotes(e.target.value)}
                   placeholder="Contoh: Disimpan di Pegadaian / Bibit"
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                 />
               </div>
               <button
                 type="submit"
                 disabled={isSaving}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 py-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 py-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-60 dark:bg-emerald-600 dark:hover:bg-emerald-500"
               >
                 {isSaving ? (
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -483,25 +917,27 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
           role="dialog"
           aria-modal="true"
         >
-          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl border border-slate-200 bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
               <div>
-                <h3 className="text-base font-bold text-slate-900">
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
                   Update Nilai Aset
                 </h3>
-                <p className="text-xs text-slate-500">{updatingAsset.name}</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {updatingAsset.name}
+                </p>
               </div>
               <button
                 type="button"
                 onClick={() => setUpdatingAsset(null)}
-                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
             <form onSubmit={handleQuickUpdate} className="mt-4 space-y-3.5">
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
                   Nilai Terbaru (Rp)
                 </label>
                 <input
@@ -510,7 +946,7 @@ export default function NetWorthSection({ userId, hideBalances = false }) {
                   required
                   value={quickValue}
                   onChange={(e) => setQuickValue(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                 />
               </div>
               <button

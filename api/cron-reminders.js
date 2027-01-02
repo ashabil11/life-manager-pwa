@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js'
 import * as webpushModule from 'web-push'
+import { runAutoUpdateGoldAssets } from './assets/update-gold-price.js'
 
 const webpush = webpushModule.default || webpushModule
 
@@ -124,6 +125,15 @@ export default async function handler(req, res) {
     getWibTodayParts()
 
   try {
+    // 0. Auto-Update Harga Emas Harian (terisolasi agar tidak mengganggu pengingat/auto-debit)
+    try {
+      await runAutoUpdateGoldAssets(supabase, {
+        userId: testUserId || null,
+      })
+    } catch (goldErr) {
+      console.error('Gold price auto-update skipped:', goldErr?.message || goldErr)
+    }
+
     // 1. Ambil perangkat yang berlangganan Web Push
     let subsQuery = supabase
       .from('push_subscriptions')
