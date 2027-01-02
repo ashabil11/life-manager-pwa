@@ -495,7 +495,7 @@ export default async function handler(req, res) {
           title: notif.title,
           body: notif.body,
           icon: '/pwa-192x192.png',
-          badge: '/pwa-192x192.png',
+          badge: '/badge-96x96.png',
           tag: notif.tag,
           url: notif.url || '/',
         })

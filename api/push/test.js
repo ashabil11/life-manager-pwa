@@ -81,7 +81,7 @@ export default async function handler(req, res) {
       title: '🔔 Tes Notif Server — My Life Manager',
       body: 'Berhasil! Push Notification background (VAPID) sudah aktif di perangkat ini.',
       icon: '/pwa-192x192.png',
-      badge: '/pwa-192x192.png',
+      badge: '/badge-96x96.png',
       tag: 'life-manager-test-push',
       url: '/',
     })

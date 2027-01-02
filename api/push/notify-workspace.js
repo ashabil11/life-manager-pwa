@@ -81,6 +81,8 @@ export default async function handler(req, res) {
     const payload = JSON.stringify({
       title,
       body: msgBody || '',
+      icon: '/pwa-192x192.png',
+      badge: '/badge-96x96.png',
       url,
       tag: `ws-${workspace_id}-${Date.now()}`,
     })

@@ -17,7 +17,7 @@ self.addEventListener('push', (event) => {
   const options = {
     body: payload.body || 'Anda memiliki pengingat baru.',
     icon: payload.icon || '/pwa-192x192.png',
-    badge: payload.badge || '/pwa-192x192.png',
+    badge: payload.badge || '/badge-96x96.png',
     tag: payload.tag || 'life-manager-reminder',
     renotify: true,
     data: {
