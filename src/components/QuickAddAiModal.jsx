@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  BookOpen,
   CalendarClock,
   CheckSquare,
-  ChevronDown,
-  ChevronUp,
   HandCoins,
+  HelpCircle,
   Loader2,
   Mic,
+  ReceiptText,
+  Settings,
   Sparkles,
   Square,
   Trash2,
@@ -21,19 +21,16 @@ import {
   getWorkspaceFields,
   useWorkspace,
 } from '../context/WorkspaceContext'
+import { loadAiRules } from '../lib/aiRules'
 import {
   encodeTransferDescription,
   formatNumberInput,
+  formatRupiah,
   getTodayDateString,
   terbilangRupiah,
 } from '../lib/format'
 import { supabase } from '../lib/supabase'
-
-const ALIAS_STORAGE_KEY = 'mlm_ai_aliases_v1'
-
-const DEFAULT_ALIAS_PLACEHOLDER = `QRIS -> BCA
-warkop / ngopi -> Kategori Kopi & Jajan
-bensin -> Kategori Transportasi`
+import { AiHelpModal, AiRulesModal } from './AiRulesAndHelpModals'
 
 function detectSupportedAudioMime() {
   if (typeof window === 'undefined' || typeof MediaRecorder === 'undefined') {
@@ -83,15 +80,9 @@ export default function QuickAddAiModal({
   const [wallets, setWallets] = useState([])
   const [categories, setCategories] = useState([])
   const [inputText, setInputText] = useState('')
-  const [aliases, setAliases] = useState(() => {
-    if (typeof window === 'undefined') return ''
-    try {
-      return window.localStorage.getItem(ALIAS_STORAGE_KEY) || ''
-    } catch {
-      return ''
-    }
-  })
-  const [showAliasEditor, setShowAliasEditor] = useState(false)
+  const [aiRules, setAiRules] = useState(() => loadAiRules())
+  const [isRulesModalOpen, setIsRulesModalOpen] = useState(false)
+  const [isHelpModalOpen, setIsHelpModalOpen] = useState(false)
 
   // Audio recording state (MediaRecorder)
   const [isRecording, setIsRecording] = useState(false)
@@ -134,6 +125,7 @@ export default function QuickAddAiModal({
     setErrorMessage('')
     setSuccessMessage('')
     setMicDenied(false)
+    setAiRules(loadAiRules())
     stopMediaResources()
 
     Promise.all([
@@ -159,23 +151,13 @@ export default function QuickAddAiModal({
     }
   }, [isOpen, userId, activeWorkspace])
 
-  const handleAliasChange = (val) => {
-    setAliases(val)
-    try {
-      window.localStorage.setItem(ALIAS_STORAGE_KEY, val)
-    } catch {
-      // ignore storage quota errors
-    }
-  }
-
   if (!isOpen) return null
 
-  const aliasRuleCount = aliases
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean).length
-
-  const callParseApi = async ({ text = '', audioBase64 = '', audioMimeType = '' }) => {
+  const callParseApi = async ({
+    text = '',
+    audioBase64 = '',
+    audioMimeType = '',
+  }) => {
     setIsParsing(true)
     setErrorMessage('')
     setSuccessMessage('')
@@ -187,7 +169,8 @@ export default function QuickAddAiModal({
           text: text.trim(),
           audioBase64,
           audioMimeType,
-          aliases: aliases.trim(),
+          aiRules,
+          aliases: aiRules.aliases || '',
           wallets: wallets.map((w) => ({ id: w.id, name: w.name })),
           categories: categories.map((c) => ({
             id: c.id,
@@ -211,10 +194,14 @@ export default function QuickAddAiModal({
                 type: data.type || 'expense',
                 amount: data.amount || 0,
                 description: data.description || text.trim(),
+                sub_items: data.sub_items || [],
                 category_id: data.category_id || '',
                 wallet_id: data.wallet_id || wallets[0]?.id || '',
                 target_wallet_id:
-                  data.target_wallet_id || wallets[1]?.id || wallets[0]?.id || '',
+                  data.target_wallet_id ||
+                  wallets[1]?.id ||
+                  wallets[0]?.id ||
+                  '',
                 date: data.date || getTodayDateString(),
               },
             ]
@@ -231,6 +218,12 @@ export default function QuickAddAiModal({
             amount: String(Math.round(Number(item.amount) || 0)),
             description: item.description || '',
             due_date: item.due_date || '',
+            wallet_id: wallets[0]?.id || '',
+            target_wallet_id: wallets[1]?.id || wallets[0]?.id || '',
+            category_id: '',
+            date: getTodayDateString(),
+            type: 'expense',
+            sub_items: [],
           }
         }
         if (item.intent === 'agenda') {
@@ -244,18 +237,42 @@ export default function QuickAddAiModal({
             notes: item.notes || '',
           }
         }
+        if (item.intent === 'reimburse' || item.is_reimburse) {
+          return {
+            _key: key,
+            checked: true,
+            intent: 'reimburse',
+            type: 'expense',
+            reimburse_person: item.reimburse_person || item.person_name || '',
+            person_name: item.reimburse_person || item.person_name || '',
+            direction: 'receivable',
+            amount: String(Math.round(Number(item.amount) || 0)),
+            description: item.description || text.trim(),
+            sub_items: Array.isArray(item.sub_items) ? item.sub_items : [],
+            category_id: item.category_id || '',
+            wallet_id: item.wallet_id || wallets[0]?.id || '',
+            target_wallet_id: wallets[1]?.id || wallets[0]?.id || '',
+            date: item.date || getTodayDateString(),
+            due_date: '',
+          }
+        }
         return {
           _key: key,
           checked: true,
           intent: 'transaction',
           type: item.type || 'expense',
+          reimburse_person: '',
+          person_name: '',
+          direction: 'receivable',
           amount: String(Math.round(Number(item.amount) || 0)),
           description: item.description || text.trim(),
+          sub_items: Array.isArray(item.sub_items) ? item.sub_items : [],
           category_id: item.category_id || '',
           wallet_id: item.wallet_id || wallets[0]?.id || '',
           target_wallet_id:
             item.target_wallet_id || wallets[1]?.id || wallets[0]?.id || '',
           date: item.date || getTodayDateString(),
+          due_date: '',
         }
       })
 
@@ -337,14 +354,20 @@ export default function QuickAddAiModal({
   }
 
   const handleStopAndProcess = () => {
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+    if (
+      mediaRecorderRef.current &&
+      mediaRecorderRef.current.state !== 'inactive'
+    ) {
       cancelRecordingRef.current = false
       mediaRecorderRef.current.stop()
     }
   }
 
   const handleCancelRecording = () => {
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+    if (
+      mediaRecorderRef.current &&
+      mediaRecorderRef.current.state !== 'inactive'
+    ) {
       cancelRecordingRef.current = true
       mediaRecorderRef.current.stop()
     } else {
@@ -412,13 +435,32 @@ export default function QuickAddAiModal({
           )
           return
         }
-      } else if (item.intent === 'debt') {
-        if (!item.person_name?.trim()) {
-          setErrorMessage(`Item #${i + 1}: Nama orang pada utang/piutang wajib diisi.`)
+      } else if (item.intent === 'reimburse') {
+        if (!item.reimburse_person?.trim()) {
+          setErrorMessage(
+            `Item #${i + 1}: Isi nama orang ("Ditagihkan ke") untuk mode Reimburse / Talangan.`,
+          )
           return
         }
         if ((Number(item.amount) || 0) <= 0) {
-          setErrorMessage(`Item #${i + 1}: Nominal utang/piutang harus lebih dari 0.`)
+          setErrorMessage(`Item #${i + 1}: Nominal talangan harus lebih dari 0.`)
+          return
+        }
+        if (!item.wallet_id) {
+          setErrorMessage(`Item #${i + 1}: Pilih dompet sumber terlebih dahulu.`)
+          return
+        }
+      } else if (item.intent === 'debt') {
+        if (!item.person_name?.trim()) {
+          setErrorMessage(
+            `Item #${i + 1}: Nama orang pada utang/piutang wajib diisi.`,
+          )
+          return
+        }
+        if ((Number(item.amount) || 0) <= 0) {
+          setErrorMessage(
+            `Item #${i + 1}: Nominal utang/piutang harus lebih dari 0.`,
+          )
           return
         }
       } else if (item.intent === 'agenda') {
@@ -432,11 +474,21 @@ export default function QuickAddAiModal({
     setIsSaving(true)
     setErrorMessage('')
     let txCount = 0
+    let reimburseCount = 0
     let debtCount = 0
     let agendaCount = 0
 
     try {
       for (const item of checkedItems) {
+        const itemsJsonPayload =
+          Array.isArray(item.sub_items) && item.sub_items.length > 0
+            ? item.sub_items.map((s) => ({
+                name: s.name,
+                qty: Number(s.qty) || 1,
+                amount: Math.round(Number(s.price) || 0),
+              }))
+            : null
+
         if (item.intent === 'transaction') {
           const numericAmount = Number(item.amount) || 0
           const payload =
@@ -462,6 +514,7 @@ export default function QuickAddAiModal({
                   amount: numericAmount,
                   transaction_date: item.date || getTodayDateString(),
                   description: item.description.trim() || null,
+                  ...(itemsJsonPayload ? { items_json: itemsJsonPayload } : {}),
                   ...getWorkspaceFields(activeWorkspace, true),
                 }
 
@@ -476,6 +529,49 @@ export default function QuickAddAiModal({
             id: inserted?.id,
             amount: numericAmount,
             type: item.type,
+          })
+        } else if (item.intent === 'reimburse') {
+          // 1 Klik = 2 Aksi Sinkron: Pengeluaran di transactions + Piutang di debts
+          const numericAmount = Number(item.amount) || 0
+          const person = item.reimburse_person.trim()
+          const desc = item.description?.trim() || 'Talangan'
+
+          const { data: insertedTx, error: txErr } = await supabase
+            .from('transactions')
+            .insert({
+              user_id: userId,
+              wallet_id: item.wallet_id,
+              category_id: item.category_id || null,
+              type: 'expense',
+              amount: numericAmount,
+              transaction_date: item.date || getTodayDateString(),
+              description: `Talangan (${person}): ${desc}`,
+              ...(itemsJsonPayload ? { items_json: itemsJsonPayload } : {}),
+              ...getWorkspaceFields(activeWorkspace, true),
+            })
+            .select('id')
+            .single()
+          if (txErr) throw txErr
+
+          const { error: debtErr } = await supabase.from('debts').insert({
+            user_id: userId,
+            type: 'piutang',
+            person_name: person,
+            amount: numericAmount,
+            paid_amount: 0,
+            source_wallet_id: item.wallet_id,
+            description: `Talangan: ${desc}`,
+            due_date: item.due_date || null,
+            status: 'unpaid',
+            ...getWorkspaceFields(activeWorkspace),
+          })
+          if (debtErr) throw debtErr
+
+          reimburseCount += 1
+          onTransactionCreated?.({
+            id: insertedTx?.id,
+            amount: numericAmount,
+            type: 'expense',
           })
         } else if (item.intent === 'debt') {
           const { error } = await supabase.from('debts').insert({
@@ -512,6 +608,8 @@ export default function QuickAddAiModal({
 
       const summaryParts = []
       if (txCount > 0) summaryParts.push(`${txCount} transaksi`)
+      if (reimburseCount > 0)
+        summaryParts.push(`${reimburseCount} talangan (+piutang)`)
       if (debtCount > 0) summaryParts.push(`${debtCount} utang/piutang`)
       if (agendaCount > 0) summaryParts.push(`${agendaCount} agenda`)
 
@@ -538,7 +636,7 @@ export default function QuickAddAiModal({
       aria-modal="true"
     >
       <div className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-t-3xl border border-slate-200 bg-white p-5 shadow-xl sm:rounded-3xl safe-area-bottom dark:border-slate-800 dark:bg-slate-900">
-        {/* Header */}
+        {/* Header + Ikon Bantuan (?) & Aturan (⚙️) */}
         <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
           <div className="flex items-center gap-2">
             <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400">
@@ -549,20 +647,40 @@ export default function QuickAddAiModal({
                 Catat Cepat (AI)
               </h3>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Suara langsung ke Gemini • Multi-transaksi, utang &amp; agenda
+                Suara langsung ke Gemini • Multi-item, talangan &amp; agenda
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              handleCancelRecording()
-              onClose()
-            }}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setIsHelpModalOpen(true)}
+              aria-label="Panduan Cepat Voice AI"
+              title="Panduan Cepat Voice AI"
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-emerald-600 dark:hover:bg-slate-800 dark:hover:text-emerald-400"
+            >
+              <HelpCircle className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsRulesModalOpen(true)}
+              aria-label="Aturan & Kamus Voice AI"
+              title="Aturan & Kamus Voice AI"
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400"
+            >
+              <Settings className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                handleCancelRecording()
+                onClose()
+              }}
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {errorMessage && (
@@ -576,45 +694,6 @@ export default function QuickAddAiModal({
             {successMessage}
           </div>
         )}
-
-        {/* Kamus Alias AI (Collapsible) */}
-        <div className="mt-3 rounded-2xl border border-slate-200/80 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-800/40">
-          <button
-            type="button"
-            onClick={() => setShowAliasEditor((v) => !v)}
-            className="flex w-full items-center justify-between px-3 py-2 text-left text-xs font-semibold text-slate-700 dark:text-slate-200"
-          >
-            <span className="inline-flex items-center gap-1.5">
-              <BookOpen className="h-3.5 w-3.5 text-indigo-500" />
-              <span>Kamus Alias AI</span>
-              {aliasRuleCount > 0 && (
-                <span className="rounded-full bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
-                  {aliasRuleCount} aturan
-                </span>
-              )}
-            </span>
-            {showAliasEditor ? (
-              <ChevronUp className="h-3.5 w-3.5 text-slate-400" />
-            ) : (
-              <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
-            )}
-          </button>
-          {showAliasEditor && (
-            <div className="border-t border-slate-200/70 px-3 py-2.5 dark:border-slate-700/60">
-              <p className="mb-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-                Tulis kebiasaan pribadi per baris agar AI otomatis mencocokkan
-                dompet &amp; kategori:
-              </p>
-              <textarea
-                rows={3}
-                value={aliases}
-                onChange={(e) => handleAliasChange(e.target.value)}
-                placeholder={DEFAULT_ALIAS_PLACEHOLDER}
-                className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
-              />
-            </div>
-          )}
-        </div>
 
         {/* Input Suara Langsung (MediaRecorder) + Teks */}
         <form onSubmit={handleParseText} className="mt-3 space-y-2.5">
@@ -651,7 +730,7 @@ export default function QuickAddAiModal({
                   rows={2}
                   value={inputText}
                   onChange={(e) => setInputText(e.target.value)}
-                  placeholder='Contoh: "Ngopi ceban QRIS, bensin selawe, sama ingetin besok jam 10 rapat"'
+                  placeholder='Contoh: "Beli mie, kopi, es teh 24rb cash" atau "Membelikan salep buat Andi 35rb"'
                   className="flex-1 resize-none rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                 />
                 <button
@@ -721,7 +800,9 @@ export default function QuickAddAiModal({
             <div className="space-y-2.5">
               {parsedItems.map((item) => {
                 const isTx = item.intent === 'transaction'
+                const isReimburse = item.intent === 'reimburse'
                 const isDebt = item.intent === 'debt'
+                const isAgenda = item.intent === 'agenda'
                 const filteredCategories = categories.filter(
                   (c) =>
                     c.type === (item.type === 'income' ? 'income' : 'expense'),
@@ -732,7 +813,9 @@ export default function QuickAddAiModal({
                     key={item._key}
                     className={`rounded-2xl border p-3 transition ${
                       item.checked
-                        ? 'border-emerald-200/80 bg-emerald-50/30 dark:border-emerald-500/30 dark:bg-emerald-500/5'
+                        ? isReimburse
+                          ? 'border-amber-200/90 bg-amber-50/40 dark:border-amber-500/30 dark:bg-amber-500/5'
+                          : 'border-emerald-200/80 bg-emerald-50/30 dark:border-emerald-500/30 dark:bg-emerald-500/5'
                         : 'border-slate-200 bg-slate-50/50 opacity-60 dark:border-slate-800 dark:bg-slate-800/30'
                     }`}
                   >
@@ -749,14 +832,21 @@ export default function QuickAddAiModal({
                         />
                         <span
                           className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
-                            isTx
-                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
-                              : isDebt
-                                ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300'
-                                : 'bg-sky-100 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300'
+                            isReimburse
+                              ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                              : isTx
+                                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                                : isDebt
+                                  ? 'bg-orange-100 text-orange-700 dark:bg-orange-500/20 dark:text-orange-300'
+                                  : 'bg-sky-100 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300'
                           }`}
                         >
-                          {isTx ? (
+                          {isReimburse ? (
+                            <>
+                              <ReceiptText className="h-3 w-3" />
+                              <span>Reimburse / Talangan</span>
+                            </>
+                          ) : isTx ? (
                             <>
                               <Wallet className="h-3 w-3" />
                               <span>Transaksi</span>
@@ -784,29 +874,99 @@ export default function QuickAddAiModal({
                       </button>
                     </div>
 
-                    {/* Fields: Transaction */}
-                    {isTx && (
+                    {/* Segmented Quick-Mode Switcher untuk item finansial */}
+                    {!isAgenda && (
+                      <div className="mb-2.5 grid grid-cols-4 gap-1 rounded-xl bg-slate-200/60 p-0.5 dark:bg-slate-800/80">
+                        {[
+                          {
+                            id: 'expense',
+                            label: 'Keluar',
+                            active: isTx && item.type === 'expense',
+                            onClick: () =>
+                              updateItem(item._key, {
+                                intent: 'transaction',
+                                type: 'expense',
+                              }),
+                          },
+                          {
+                            id: 'reimburse',
+                            label: 'Talangan',
+                            active: isReimburse,
+                            onClick: () =>
+                              updateItem(item._key, {
+                                intent: 'reimburse',
+                                type: 'expense',
+                                reimburse_person:
+                                  item.reimburse_person || item.person_name || '',
+                              }),
+                          },
+                          {
+                            id: 'debt',
+                            label: 'Utang/Piut',
+                            active: isDebt,
+                            onClick: () =>
+                              updateItem(item._key, {
+                                intent: 'debt',
+                                person_name:
+                                  item.person_name || item.reimburse_person || '',
+                              }),
+                          },
+                          {
+                            id: 'income',
+                            label: 'Masuk',
+                            active: isTx && item.type === 'income',
+                            onClick: () =>
+                              updateItem(item._key, {
+                                intent: 'transaction',
+                                type: 'income',
+                              }),
+                          },
+                        ].map((pill) => (
+                          <button
+                            key={pill.id}
+                            type="button"
+                            onClick={pill.onClick}
+                            className={`rounded-lg py-1 text-[10px] font-semibold transition ${
+                              pill.active
+                                ? pill.id === 'reimburse'
+                                  ? 'bg-amber-600 text-white shadow-2xs'
+                                  : 'bg-slate-900 text-white shadow-2xs dark:bg-emerald-600'
+                                : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                            }`}
+                          >
+                            {pill.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Fields: Transaction & Reimburse */}
+                    {(isTx || isReimburse) && (
                       <div className="space-y-2.5">
-                        <div className="grid grid-cols-3 gap-1">
-                          {['expense', 'income', 'transfer'].map((t) => (
-                            <button
-                              key={t}
-                              type="button"
-                              onClick={() => updateItem(item._key, { type: t })}
-                              className={`rounded-lg py-1 text-[11px] font-semibold transition ${
-                                item.type === t
-                                  ? 'bg-slate-900 text-white dark:bg-emerald-600'
-                                  : 'bg-white text-slate-600 dark:bg-slate-800 dark:text-slate-300'
-                              }`}
-                            >
-                              {t === 'expense'
-                                ? 'Pengeluaran'
-                                : t === 'income'
-                                  ? 'Pemasukan'
-                                  : 'Transfer'}
-                            </button>
-                          ))}
-                        </div>
+                        {isReimburse && (
+                          <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-2.5 dark:border-amber-500/30 dark:bg-amber-500/10">
+                            <label className="mb-1 block text-[10px] font-bold text-amber-800 dark:text-amber-300">
+                              Ditagihkan ke / Nama Orang{' '}
+                              <span className="text-rose-500">*</span>
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              value={item.reimburse_person || ''}
+                              onChange={(e) =>
+                                updateItem(item._key, {
+                                  reimburse_person: e.target.value,
+                                })
+                              }
+                              placeholder="Contoh: Andi, Budi, Ibu"
+                              className="w-full rounded-lg border border-amber-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900 focus:border-amber-500 focus:outline-none dark:border-amber-500/30 dark:bg-slate-900 dark:text-slate-100"
+                            />
+                            <p className="mt-1 text-[10px] text-amber-700 dark:text-amber-300/80">
+                              Otomatis potong saldo dompet &amp; catat sebagai
+                              Piutang.
+                            </p>
+                          </div>
+                        )}
 
                         <div className="grid grid-cols-2 gap-2">
                           <div>
@@ -861,12 +1021,43 @@ export default function QuickAddAiModal({
                           />
                         </div>
 
+                        {/* Pratinjau Chip Rincian Item (sub_items -> items_json) */}
+                        {Array.isArray(item.sub_items) &&
+                          item.sub_items.length > 0 && (
+                            <div>
+                              <p className="mb-1 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                                Rincian Item ({item.sub_items.length}) — otomatis
+                                masuk ke Struk:
+                              </p>
+                              <div className="flex flex-wrap gap-1">
+                                {item.sub_items.map((sub, sIdx) => (
+                                  <span
+                                    key={`${item._key}-sub-${sIdx}`}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+                                  >
+                                    <span>
+                                      {sub.qty > 1 ? `${sub.qty}x ` : ''}
+                                      {sub.name}
+                                    </span>
+                                    {Number(sub.price) > 0 && (
+                                      <span className="font-bold text-emerald-600 dark:text-emerald-400">
+                                        {formatRupiah(sub.price)}
+                                      </span>
+                                    )}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
                         <div className="grid grid-cols-2 gap-2">
                           <div>
                             <label className="mb-0.5 block text-[10px] font-semibold text-slate-600 dark:text-slate-400">
                               {item.type === 'transfer'
                                 ? 'Dompet Asal'
-                                : 'Dompet'}
+                                : isReimburse
+                                  ? 'Dompet Sumber'
+                                  : 'Dompet'}
                             </label>
                             <select
                               value={item.wallet_id}
@@ -1026,7 +1217,7 @@ export default function QuickAddAiModal({
                     )}
 
                     {/* Fields: Agenda */}
-                    {item.intent === 'agenda' && (
+                    {isAgenda && (
                       <div className="space-y-2.5">
                         <div>
                           <label className="mb-0.5 block text-[10px] font-semibold text-slate-600 dark:text-slate-400">
@@ -1109,6 +1300,20 @@ export default function QuickAddAiModal({
           </form>
         )}
       </div>
+
+      {/* Modal Pengaturan Aturan AI (⚙️) & Panduan Cepat (?) */}
+      <AiRulesModal
+        isOpen={isRulesModalOpen}
+        onClose={() => setIsRulesModalOpen(false)}
+        rules={aiRules}
+        onSaved={(next) => setAiRules(next)}
+      />
+      <AiHelpModal
+        isOpen={isHelpModalOpen}
+        onClose={() => setIsHelpModalOpen(false)}
+        rules={aiRules}
+        onOpenRules={() => setIsRulesModalOpen(true)}
+      />
     </div>
   )
 }

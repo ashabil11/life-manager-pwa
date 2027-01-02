@@ -10,14 +10,18 @@ import {
   EyeOff,
   Flame,
   HandCoins,
+  HelpCircle,
   Loader2,
   Mic,
   MicOff,
   ReceiptText,
+  Settings,
   Users,
   Wand2,
   Wrench,
 } from 'lucide-react'
+import { loadAiRules } from '../lib/aiRules'
+import { AiHelpModal, AiRulesModal } from './AiRulesAndHelpModals'
 import {
   computeNextRecurrenceIso,
   formatDateTime,
@@ -66,6 +70,9 @@ export default function HomeTab({
 
   // Quick AI Magic Input di Beranda
   const [magicText, setMagicText] = useState('')
+  const [aiRules, setAiRules] = useState(() => loadAiRules())
+  const [isAiRulesModalOpen, setIsAiRulesModalOpen] = useState(false)
+  const [isAiHelpModalOpen, setIsAiHelpModalOpen] = useState(false)
   const [isParsingMagic, setIsParsingMagic] = useState(false)
   const [isListening, setIsListening] = useState(false)
   const [parsedItems, setParsedItems] = useState([])
@@ -460,13 +467,20 @@ export default function HomeTab({
     setIsParsingMagic(true)
 
     try {
-      const response = await fetch('/api/parse-transaction', {
+      const response = await fetch('/api/ai/parse-transaction', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           text: magicText.trim(),
-          categories: categories.map((c) => c.name),
-          wallets: wallets.map((w) => w.name),
+          aiRules,
+          aliases: aiRules.aliases || '',
+          categories: categories.map((c) => ({
+            id: c.id,
+            name: c.name,
+            type: c.type,
+          })),
+          wallets: wallets.map((w) => ({ id: w.id, name: w.name })),
+          today: getTodayDateString(),
         }),
       })
       const data = await response.json().catch(() => ({}))
@@ -474,24 +488,34 @@ export default function HomeTab({
         throw new Error(data?.error || 'Gagal memproses kalimat dengan AI.')
       }
 
-      const list = Array.isArray(data.transactions) ? data.transactions : []
-      if (list.length === 0) {
+      const rawList = Array.isArray(data.items)
+        ? data.items.filter(
+            (i) => i.intent === 'transaction' || i.intent === 'reimburse',
+          )
+        : Array.isArray(data.transactions)
+          ? data.transactions
+          : []
+      if (rawList.length === 0) {
         throw new Error('Tidak ada transaksi yang terdeteksi dari teks.')
       }
 
       setParsedItems(
-        list.map((item, idx) => {
+        rawList.map((item, idx) => {
           const nextType = item.type === 'income' ? 'income' : 'expense'
-          const catId = resolveCategoryId(item.category, nextType)
-          const walId = resolveWalletId(item.wallet)
+          const catId =
+            item.category_id || resolveCategoryId(item.category, nextType)
+          const walId = item.wallet_id || resolveWalletId(item.wallet)
           return {
             ...item,
             _key: `${Date.now()}-${idx}`,
             type: nextType,
+            notes: item.description || item.notes || '',
             category_id: catId,
             wallet_id: walId,
             category_label:
-              categories.find((c) => c.id === catId)?.name || item.category,
+              categories.find((c) => c.id === catId)?.name ||
+              item.category ||
+              'Lainnya',
             wallet_label:
               wallets.find((w) => w.id === walId)?.name ||
               wallets[0]?.name ||
@@ -570,12 +594,47 @@ export default function HomeTab({
       {/* Akses Cepat AI Magic Input */}
       <section className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-2xs">
         <form onSubmit={handleMagicParse} className="space-y-2.5">
-          <div className="flex items-center gap-2">
-            <Wand2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-              Catat Cepat dengan AI
-            </h2>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Wand2 className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+              <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Catat Cepat dengan AI
+              </h2>
+            </div>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setIsAiHelpModalOpen(true)}
+                aria-label="Panduan Cepat Voice AI"
+                title="Panduan Cepat Voice AI"
+                className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-100 hover:text-emerald-600 dark:hover:bg-slate-800 dark:hover:text-emerald-400"
+              >
+                <HelpCircle className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsAiRulesModalOpen(true)}
+                aria-label="Aturan & Kamus Voice AI"
+                title="Aturan & Kamus Voice AI"
+                className="rounded-lg p-1 text-slate-400 transition hover:bg-slate-100 hover:text-indigo-600 dark:hover:bg-slate-800 dark:hover:text-indigo-400"
+              >
+                <Settings className="h-4 w-4" />
+              </button>
+            </div>
           </div>
+
+          <AiRulesModal
+            isOpen={isAiRulesModalOpen}
+            onClose={() => setIsAiRulesModalOpen(false)}
+            rules={aiRules}
+            onSaved={(next) => setAiRules(next)}
+          />
+          <AiHelpModal
+            isOpen={isAiHelpModalOpen}
+            onClose={() => setIsAiHelpModalOpen(false)}
+            rules={aiRules}
+            onOpenRules={() => setIsAiRulesModalOpen(true)}
+          />
 
           <div className="flex items-center gap-2">
             <input

@@ -1,3 +1,8 @@
+const DEFAULT_STRIP_WORDS =
+  'beli, membeli, bayar, jajan, keluar, buat beli, membelikan, belikan, dititipi, titipan'
+const DEFAULT_REIMBURSE_KEYWORDS =
+  'membelikan, belikan, dititipi, titipan, talangin, nalangin, reimburse, nanti diganti, pakai uangku dulu'
+
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
     res.setHeader('Allow', 'POST')
@@ -24,6 +29,7 @@ export default async function handler(req, res) {
       wallets = [],
       categories = [],
       aliases = '',
+      aiRules = null,
       today = new Date().toISOString().slice(0, 10),
     } = body
 
@@ -44,30 +50,65 @@ export default async function handler(req, res) {
       ? categories.map((c) => ({ id: c.id, name: c.name, type: c.type }))
       : []
 
-    const aliasText = Array.isArray(aliases)
-      ? aliases.filter(Boolean).join('\n')
-      : typeof aliases === 'string'
-        ? aliases.trim()
+    const stripWords =
+      typeof aiRules?.stripWords === 'string' && aiRules.stripWords.trim()
+        ? aiRules.stripWords.trim()
+        : DEFAULT_STRIP_WORDS
+    const reimburseKeywords =
+      typeof aiRules?.reimburseKeywords === 'string' &&
+      aiRules.reimburseKeywords.trim()
+        ? aiRules.reimburseKeywords.trim()
+        : DEFAULT_REIMBURSE_KEYWORDS
+    const extraInstructions =
+      typeof aiRules?.extraInstructions === 'string'
+        ? aiRules.extraInstructions.trim()
         : ''
+
+    const mergedAliases =
+      typeof aiRules?.aliases === 'string' && aiRules.aliases.trim()
+        ? aiRules.aliases.trim()
+        : Array.isArray(aliases)
+          ? aliases.filter(Boolean).join('\n')
+          : typeof aliases === 'string'
+            ? aliases.trim()
+            : ''
 
     const prompt = `Kamu adalah asisten pribadi cerdas bahasa Indonesia untuk aplikasi "My Life Manager".
 Tanggal hari ini: ${today}.
 Daftar dompet user: ${JSON.stringify(walletContext)}
 Daftar kategori user: ${JSON.stringify(categoryContext)}
-${aliasText ? `\nKamus Alias & Kebiasaan Pribadi User (WAJIB DIPRIORITASKAN saat mencocokkan dompet/kategori):\n${aliasText}\n` : ''}
+${mergedAliases ? `\nKamus Alias & Kebiasaan Pribadi User (WAJIB DIPRIORITASKAN saat mencocokkan dompet/kategori):\n${mergedAliases}\n` : ''}${extraInstructions ? `\nInstruksi Tambahan Khusus dari User (WAJIB DIIKUTI):\n${extraInstructions}\n` : ''}
 Aturan Pemahaman Slang & Bahasa Daerah (Few-Shot):
 - "seceng" = 1000, "goceng" = 5000, "ceban" = 10000, "noban" = 20000, "selawe" = 25000, "gocap" / "seket" = 50000, "cepek" = 100000 (dalam konteks harga belanja/bayar)
 - "ewu" / "sewu" / "rb" / "k" = ribu (contoh: "25 ewu" = 25000, "15k" = 15000, "selawe ewu" = 25000)
 - "setengah juta" / "stgh jt" = 500000, "1.5jt" / "sejuta setengah" = 1500000
 - "kemarin" = kurangi 1 hari dari ${today}; "besok" = tambah 1 hari dari ${today}; "lusa" = tambah 2 hari dari ${today}.
 
+Aturan Pembersihan Catatan (WAJIB):
+- Daftar Kata Indikator: ${stripWords}
+- Gunakan kata-kata indikator tersebut HANYA untuk mengenali bahwa ini pengeluaran/reimburse, lalu HAPUS kata-kata tersebut dari "description".
+- Rapikan kapitalisasi dan pisahkan beberapa barang dengan koma.
+- Contoh: "beli mie kopi Dancow gelas besar teh gelas kecil 24rb" -> description: "Mie, Kopi, Dancow gelas besar, Teh gelas kecil".
+
+Aturan Auto-Parse Rincian Item ("sub_items"):
+- Jika transaksi terdiri dari beberapa barang/item, kembalikan array "sub_items": [{ "name": string, "qty": number, "price": number }].
+  1. Jika harga per item disebut (misal "beli mie 8rb, kopi 5rb, es teh 4rb"), isi "price" masing-masing item (8000, 5000, 4000) dan set "amount" utama = total penjumlahannya (17000).
+  2. Jika HANYA total akhir yang disebut (misal "beli mie, kopi, Dancow gelas besar, teh gelas kecil 24rb"), tetap pecah ke masing-masing item di "sub_items" dengan "qty": 1 dan "price": 0, sementara "amount" utama tetap 24000.
+- Jika hanya 1 barang tunggal, "sub_items" boleh kosong [].
+
+Aturan Auto-Deteksi Reimburse / Talangan (Titipan Beli):
+- Daftar Kata Kunci Reimburse: ${reimburseKeywords}
+- Jika kalimat mengandung salah satu kata kunci reimburse tersebut, set "intent": "reimburse" dan "is_reimburse": true, HAPUS kata kunci tersebut dari "description", dan isi "reimburse_person" dengan nama orang yang dibelikan/dititipi (kosongkan "" jika nama orang tidak disebut).
+- Contoh: "Membelikan salep buat Andi 35rb pakai cash" -> intent: "reimburse", is_reimburse: true, reimburse_person: "Andi", description: "Salep", amount: 35000.
+
 Tugas:
 1. Dengarkan audio (jika ada) dan/atau baca teks input user.
 2. Buat "transcript" singkat yang jelas dari apa yang dikatakan/diketik user.
-3. Pecah input menjadi array "items" (bisa 1 item atau LEBIH jika user menyebut beberapa hal sekaligus, misalnya beli makan + bayar parkir + catat utang + buat agenda).
+3. Pecah input menjadi array "items" (bisa 1 item atau LEBIH jika user menyebut beberapa hal sekaligus).
 4. Setiap item wajib memiliki "intent":
    - "transaction": pengeluaran ("expense"), pemasukan ("income"), atau pindah saldo ("transfer").
-   - "debt": catatan utang ("payable" = saya berutang ke orang lain) atau piutang ("receivable" = orang lain berutang ke saya / saya nalangin).
+   - "reimburse": talangan / titipan beli (uang keluar dari dompet + otomatis jadi piutang ke orang terkait).
+   - "debt": catatan utang ("payable" = saya berutang) atau piutang ("receivable" = orang lain berutang).
    - "agenda": pengingat jadwal, rapat, janji, atau to-do di tanggal/jam tertentu.
 
 ${hasText ? `Input teks user:\n"${text.trim()}"` : 'Input berupa rekaman suara terlampir.'}
@@ -77,10 +118,15 @@ Kembalikan HANYA objek JSON valid dengan format persis:
   "transcript": string,
   "items": [
     {
-      "intent": "transaction" | "debt" | "agenda",
+      "intent": "transaction" | "reimburse" | "debt" | "agenda",
+      "is_reimburse": boolean,
+      "reimburse_person": string | null,
       "type": "expense" | "income" | "transfer",
       "amount": number,
       "description": string,
+      "sub_items": [
+        { "name": string, "qty": number, "price": number }
+      ],
       "category_id": string | null,
       "wallet_id": string | null,
       "target_wallet_id": string | null,
@@ -93,12 +139,7 @@ Kembalikan HANYA objek JSON valid dengan format persis:
       "notes": string | null
     }
   ]
-}
-
-Catatan field per intent:
-- Jika intent "transaction": isi type, amount, description, category_id (null jika transfer), wallet_id (dompet pertama jika tidak disebut), target_wallet_id (hanya jika transfer), date.
-- Jika intent "debt": isi person_name, direction ("receivable" untuk piutang/orang berutang, "payable" untuk utang/saya berutang), amount, description, due_date (YYYY-MM-DD atau null).
-- Jika intent "agenda": isi title, date (YYYY-MM-DD, default "${today}"), time ("HH:MM" 24 jam atau null), notes.`
+}`
 
     const parts = [{ text: prompt }]
     if (hasAudio) {
@@ -165,7 +206,7 @@ Catatan field per intent:
     }
 
     const validTypes = ['expense', 'income', 'transfer']
-    const validIntents = ['transaction', 'debt', 'agenda']
+    const validIntents = ['transaction', 'reimburse', 'debt', 'agenda']
     const dateRegex = /^\d{4}-\d{2}-\d{2}$/
     const timeRegex = /^\d{2}:\d{2}$/
 
@@ -175,12 +216,29 @@ Catatan field per intent:
         ? [parsed]
         : []
 
+    const normalizeSubItems = (rawSub) => {
+      if (!Array.isArray(rawSub)) return []
+      return rawSub
+        .map((s) => {
+          if (!s || typeof s !== 'object') return null
+          const name = typeof s.name === 'string' ? s.name.trim() : ''
+          if (!name) return null
+          const qty = Math.max(1, Number(s.qty) || 1)
+          const price = Math.round(Number(s.price ?? s.amount) || 0)
+          return { name, qty, price }
+        })
+        .filter(Boolean)
+    }
+
     const normalizedItems = rawItems
       .map((item) => {
         if (!item || typeof item !== 'object') return null
-        const intent = validIntents.includes(item.intent)
+        let intent = validIntents.includes(item.intent)
           ? item.intent
           : 'transaction'
+        if (item.is_reimburse === true && intent === 'transaction') {
+          intent = 'reimburse'
+        }
 
         if (intent === 'debt') {
           const direction =
@@ -222,22 +280,64 @@ Catatan field per intent:
               typeof item.time === 'string' && timeRegex.test(item.time)
                 ? item.time
                 : '09:00',
-            notes:
-              typeof item.notes === 'string' ? item.notes.trim() : '',
+            notes: typeof item.notes === 'string' ? item.notes.trim() : '',
+          }
+        }
+
+        const subItems = normalizeSubItems(item.sub_items || item.items)
+        const subItemsSum = subItems.reduce(
+          (acc, s) => acc + (Number(s.price) || 0),
+          0,
+        )
+        const rawAmount = Math.max(0, Math.round(Number(item.amount) || 0))
+        const finalAmount =
+          rawAmount > 0 ? rawAmount : subItemsSum > 0 ? subItemsSum : 0
+
+        if (intent === 'reimburse') {
+          return {
+            intent: 'reimburse',
+            is_reimburse: true,
+            reimburse_person:
+              typeof item.reimburse_person === 'string' &&
+              item.reimburse_person.trim()
+                ? item.reimburse_person.trim()
+                : typeof item.person_name === 'string' &&
+                    item.person_name.trim()
+                  ? item.person_name.trim()
+                  : '',
+            type: 'expense',
+            amount: finalAmount,
+            description:
+              typeof item.description === 'string' && item.description.trim()
+                ? item.description.trim()
+                : hasText
+                  ? text.trim()
+                  : 'Talangan',
+            sub_items: subItems,
+            category_id: item.category_id || null,
+            wallet_id: item.wallet_id || walletContext[0]?.id || null,
+            target_wallet_id: null,
+            date:
+              typeof item.date === 'string' && dateRegex.test(item.date)
+                ? item.date
+                : today,
           }
         }
 
         const type = validTypes.includes(item.type) ? item.type : 'expense'
         return {
           intent: 'transaction',
+          is_reimburse: false,
+          reimburse_person: '',
           type,
-          amount: Math.max(0, Math.round(Number(item.amount) || 0)),
+          amount: finalAmount,
           description:
             typeof item.description === 'string' && item.description.trim()
               ? item.description.trim()
               : hasText
                 ? text.trim()
                 : 'Transaksi',
+          sub_items: subItems,
           category_id: type === 'transfer' ? null : item.category_id || null,
           wallet_id: item.wallet_id || walletContext[0]?.id || null,
           target_wallet_id:
@@ -257,12 +357,15 @@ Catatan field per intent:
           ? text.trim()
           : 'Rekaman suara diproses'
 
-    // Kompatibilitas mundur untuk pemanggil lama yang mengharapkan 1 objek transaksi di root
+    // Kompatibilitas mundur untuk pemanggil lama
     const firstTx =
-      normalizedItems.find((i) => i.intent === 'transaction') || {
+      normalizedItems.find(
+        (i) => i.intent === 'transaction' || i.intent === 'reimburse',
+      ) || {
         type: 'expense',
         amount: 0,
         description: transcript,
+        sub_items: [],
         category_id: null,
         wallet_id: walletContext[0]?.id || null,
         target_wallet_id: null,
@@ -275,6 +378,7 @@ Catatan field per intent:
       type: firstTx.type,
       amount: firstTx.amount,
       description: firstTx.description,
+      sub_items: firstTx.sub_items || [],
       category_id: firstTx.category_id,
       wallet_id: firstTx.wallet_id,
       target_wallet_id: firstTx.target_wallet_id,
