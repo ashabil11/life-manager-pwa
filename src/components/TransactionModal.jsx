@@ -34,6 +34,7 @@ import { ensureDefaultCategories } from '../lib/defaultCategories'
 import { markPickerActive } from '../lib/security'
 import { supabase } from '../lib/supabase'
 import CurrencyInput from './CurrencyInput'
+import TransactionReceiptModal from './TransactionReceiptModal'
 import WalletIcon from './WalletIcon'
 
 export default function TransactionModal({
@@ -57,6 +58,7 @@ export default function TransactionModal({
   const [transferPayDebt, setTransferPayDebt] = useState(false)
   const [transferDebtId, setTransferDebtId] = useState('')
   const [transferDebtAmount, setTransferDebtAmount] = useState('')
+  const [receiptData, setReceiptData] = useState(null)
   const [showLargeTxConfirm, setShowLargeTxConfirm] = useState(false)
   const [isLoadingMeta, setIsLoadingMeta] = useState(false)
 
@@ -65,6 +67,7 @@ export default function TransactionModal({
     setTransferPayDebt(false)
     setTransferDebtId('')
     setTransferDebtAmount('')
+    setReceiptData(null)
 
     // Fetch utang aktif belum lunas di ruang saat ini
     applyWorkspaceScope(
@@ -1207,6 +1210,77 @@ export default function TransactionModal({
               ? 'Transfer & cicilan utang berhasil dicatat!'
               : 'Transfer berhasil dicatat!',
         )
+
+        if (destGroup) {
+          // Non-blocking Web Push ke anggota lain di Ruang Bersama tujuan
+          if (destGroup.spaceId) {
+            const pushBodyDetail = debtDetailText
+              ? ` (${debtDetailText})`
+              : ''
+            fetch('/api/push/notify-workspace', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                workspace_id: destGroup.spaceId,
+                sender_user_id: userId,
+                title: `💰 Masuk ke ${destWallet.name}`,
+                body: `${userNote || 'Transfer Lintas Ruang'} sebesar ${formatRupiah(numericAmount)}${pushBodyDetail}.`,
+                url: '/',
+              }),
+            }).catch(() => {})
+          }
+
+          // Hitung saldo terkini dompet tujuan (best-effort)
+          let destBalanceAfter = null
+          try {
+            const [{ data: wRow }, { data: wTxs }] = await Promise.all([
+              supabase
+                .from('wallets')
+                .select('initial_balance')
+                .eq('id', destWallet.id)
+                .single(),
+              supabase
+                .from('transactions')
+                .select('type, amount, wallet_id, description')
+                .eq('wallet_id', destWallet.id),
+            ])
+            let bal = Number(wRow?.initial_balance) || 0
+            ;(wTxs || []).forEach((t) => {
+              const a = Number(t.amount) || 0
+              if (t.type === 'income') bal += a
+              else if (t.type === 'expense' || t.type === 'transfer') bal -= a
+            })
+            destBalanceAfter = bal
+          } catch {
+            // abaikan jika tidak bisa dihitung
+          }
+
+          setReceiptData({
+            title: userNote || `Transfer ke ${destWallet.name}`,
+            type: 'cross_transfer',
+            date: txDate || getTodayDateString(),
+            amount: numericAmount,
+            fromWallet: srcWallet?.name || 'Dompet Asal',
+            toWallet: destWallet.name,
+            toSpaceName: destGroup.spaceId
+              ? `Ruang Bersama: ${destGroup.spaceName}`
+              : 'Ruang Pribadi',
+            destBalanceAfter,
+            debtBreakdown:
+              transferPayDebt && selectedDebt && debtPayAmt > 0
+                ? {
+                    regularAmount: regularTransferAmt,
+                    debtAmount: debtPayAmt,
+                    debtPerson: selectedDebt.person_name,
+                    isDebtPaidOff:
+                      (Number(selectedDebt.paid_amount) || 0) + debtPayAmt >=
+                      (Number(selectedDebt.amount) || 0),
+                  }
+                : null,
+          })
+          return
+        }
+
         onClose()
         return
       }
@@ -1217,6 +1291,26 @@ export default function TransactionModal({
         .select('id')
         .single()
       if (error) throw error
+
+      // Non-blocking Web Push ke anggota lain jika transaksi baru di Ruang Bersama
+      if (activeWorkspace?.id) {
+        const wName =
+          wallets.find((w) => w.id === txWalletId)?.name || 'Dompet'
+        const isInc = txType === 'income'
+        fetch('/api/push/notify-workspace', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            workspace_id: activeWorkspace.id,
+            sender_user_id: userId,
+            title: isInc
+              ? `💰 Masuk ke ${wName}`
+              : `💸 Pengeluaran di ${wName}`,
+            body: `${finalDescription || (isInc ? 'Pemasukan' : 'Pengeluaran')} sebesar ${formatRupiah(numericAmount)}.`,
+            url: '/',
+          }),
+        }).catch(() => {})
+      }
 
       // Jika Mode Reimburse / Talangan aktif, otomatis buat catatan Piutang di tabel debts
       if (isReimburse && reimbursePerson.trim()) {
@@ -1280,6 +1374,19 @@ export default function TransactionModal({
   }
 
   if (!isOpen) return null
+
+  if (receiptData) {
+    return (
+      <TransactionReceiptModal
+        isOpen={true}
+        onClose={() => {
+          setReceiptData(null)
+          onClose()
+        }}
+        receipt={receiptData}
+      />
+    )
+  }
 
   const needsSetup =
     wallets.length === 0 || (txType !== 'transfer' && categories.length === 0)

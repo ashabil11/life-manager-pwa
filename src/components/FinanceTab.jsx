@@ -17,6 +17,7 @@ import {
   Plus,
   Receipt,
   Search,
+  Share2,
   Sparkles,
   Tag,
   Tags,
@@ -46,6 +47,7 @@ import CurrencyInput from './CurrencyInput'
 import ConfirmDeleteModal from './ConfirmDeleteModal'
 import ConvertToDebtModal from './ConvertToDebtModal'
 import ShareEventModal from './ShareEventModal'
+import TransactionReceiptModal from './TransactionReceiptModal'
 import TransactionModal from './TransactionModal'
 import WalletIcon, {
   WALLET_ICON_CATEGORIES,
@@ -126,6 +128,7 @@ export default function FinanceTab({
   const [isSavingBulkTag, setIsSavingBulkTag] = useState(false)
   const [isConvertModalOpen, setIsConvertModalOpen] = useState(false)
   const [sharingEventId, setSharingEventId] = useState(null)
+  const [sharingReceipt, setSharingReceipt] = useState(null)
   const [expandedItemTxIds, setExpandedItemTxIds] = useState(() => new Set())
 
   useEffect(() => {
@@ -1534,6 +1537,37 @@ export default function FinanceTab({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation()
+                            const wName =
+                              wallet?.name || 'Dompet'
+                            const destWName = destWallet?.name || null
+                            setSharingReceipt({
+                              title: primaryTitle,
+                              type: isTransfer
+                                ? 'transfer'
+                                : isIncome
+                                  ? 'income'
+                                  : 'expense',
+                              date: tx.transaction_date,
+                              amount: Number(tx.amount) || 0,
+                              fromWallet: wName,
+                              toWallet: destWName,
+                              toSpaceName: activeWorkspace?.name
+                                ? `Ruang Bersama: ${activeWorkspace.name}`
+                                : null,
+                              categoryName: category?.name || null,
+                              items: subItems,
+                            })
+                          }}
+                          aria-label="Bagikan bukti transaksi"
+                          title="Bagikan bukti transaksi"
+                          className="rounded-lg p-1.5 text-slate-400 transition hover:bg-emerald-50 hover:text-emerald-600 dark:hover:bg-emerald-500/15 dark:hover:text-emerald-400"
+                        >
+                          <Share2 className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
                             setEditingTx(tx)
                             setIsTxModalOpen(true)
                           }}
@@ -2260,6 +2294,13 @@ export default function FinanceTab({
         isOpen={Boolean(sharingEventId)}
         onClose={() => setSharingEventId(null)}
         sharedEventId={sharingEventId}
+      />
+
+      {/* Modal Bagikan Bukti Transaksi (WA + Gambar Struk Mini) */}
+      <TransactionReceiptModal
+        isOpen={Boolean(sharingReceipt)}
+        onClose={() => setSharingReceipt(null)}
+        receipt={sharingReceipt}
       />
     </div>
   )
