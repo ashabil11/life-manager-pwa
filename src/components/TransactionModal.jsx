@@ -1110,6 +1110,29 @@ export default function TransactionModal({
           const outDesc = `Transfer ke ${destSpaceLabel} - ${destWallet.name}${extraSuffix ? ` • ${extraSuffix}` : ''}`
           const inDesc = `Transfer dari ${sourceSpaceLabel} - ${srcWallet?.name || 'Dompet'}${extraSuffix ? ` • ${extraSuffix}` : ''}`
 
+          const crossMeta = {
+            is_cross_workspace: true,
+            title: userNote || `Transfer ke ${destWallet.name}`,
+            from_wallet_name: srcWallet?.name || 'Dompet Asal',
+            to_wallet_id: destWallet.id,
+            to_wallet_name: destWallet.name,
+            to_workspace_name: destGroup.spaceId
+              ? `Ruang Bersama: ${destGroup.spaceName}`
+              : 'Ruang Pribadi',
+            transfer_regular_amount: regularTransferAmt,
+            debt_payment_amount:
+              transferPayDebt && selectedDebt ? debtPayAmt : 0,
+            debt_name:
+              transferPayDebt && selectedDebt
+                ? selectedDebt.person_name
+                : null,
+            debt_is_paid_off:
+              transferPayDebt && selectedDebt && debtPayAmt > 0
+                ? (Number(selectedDebt.paid_amount) || 0) + debtPayAmt >=
+                  (Number(selectedDebt.amount) || 0)
+                : false,
+          }
+
           const { data: outTx, error: outErr } = await supabase
             .from('transactions')
             .insert({
@@ -1120,6 +1143,7 @@ export default function TransactionModal({
               amount: numericAmount,
               transaction_date: txDate || getTodayDateString(),
               description: outDesc,
+              metadata: crossMeta,
               receipt_url: receiptUrl,
               ...getWorkspaceFields(activeWorkspace, true),
             })
@@ -1136,6 +1160,7 @@ export default function TransactionModal({
             amount: numericAmount,
             transaction_date: txDate || getTodayDateString(),
             description: inDesc,
+            metadata: crossMeta,
             receipt_url: receiptUrl,
             workspace_id: destGroup.spaceId || null,
             created_by_name: destGroup.spaceId

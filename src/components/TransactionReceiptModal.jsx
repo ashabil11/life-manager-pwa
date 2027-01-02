@@ -144,6 +144,29 @@ function truncateText(ctx, text, maxWidth) {
   return `${out}…`
 }
 
+function wrapTextLines(ctx, text, maxWidth, maxLines = 3) {
+  const words = String(text || '').trim().split(/\s+/).filter(Boolean)
+  if (words.length === 0) return ['Transaksi']
+  const lines = []
+  let current = words[0]
+  for (let i = 1; i < words.length; i += 1) {
+    const candidate = `${current} ${words[i]}`
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      current = candidate
+    } else {
+      lines.push(current)
+      current = words[i]
+      if (lines.length === maxLines - 1) {
+        const rest = [current, ...words.slice(i + 1)].join(' ')
+        lines.push(truncateText(ctx, rest, maxWidth))
+        return lines
+      }
+    }
+  }
+  lines.push(truncateText(ctx, current, maxWidth))
+  return lines
+}
+
 async function renderReceiptToPngBlob(receipt) {
   const W = 900
   const OUTER_PAD = 36
@@ -172,8 +195,21 @@ async function renderReceiptToPngBlob(receipt) {
     !Number.isNaN(receipt.destBalanceAfter) &&
     Boolean(receipt.toWallet)
 
+  // Ukur jumlah baris judul terlebih dahulu agar tinggi dinamis akurat
+  const measureCanvas = document.createElement('canvas')
+  const measureCtx = measureCanvas.getContext('2d')
+  if (!measureCtx) throw new Error('Canvas 2D tidak didukung browser ini.')
+  measureCtx.font = `600 28px ${FONT_FAMILY}`
+  const titleLines = wrapTextLines(
+    measureCtx,
+    receipt.title || 'Transaksi',
+    INNER_W,
+    3,
+  )
+  const extraTitleH = Math.max(0, titleLines.length - 1) * 36
+
   // Hitung tinggi canvas secara dinamis agar tidak pernah terpotong
-  let contentH = 420 // Header + Judul + Nominal 60px + Tanggal + divider
+  let contentH = 420 + extraTitleH // Header + Judul (wrapped) + Nominal 60px + Tanggal + divider
   if (receipt.fromWallet && receipt.toWallet) {
     contentH += receipt.toSpaceName ? 88 : 54
   } else if (receipt.fromWallet) {
@@ -249,12 +285,15 @@ async function renderReceiptToPngBlob(receipt) {
   ctx.lineTo(W - PAD, y)
   ctx.stroke()
 
-  // 4. Bagian Tengah (Rata Tengah): Judul, Nominal 60px, Tanggal
+  // 4. Bagian Tengah (Rata Tengah): Judul (word-wrap), Nominal 60px, Tanggal
   y += 52
   ctx.textAlign = 'center'
   ctx.fillStyle = '#94A3B8'
   ctx.font = `600 28px ${FONT_FAMILY}`
-  ctx.fillText(truncateText(ctx, receipt.title || 'Transaksi', INNER_W), W / 2, y)
+  titleLines.forEach((line, idx) => {
+    ctx.fillText(line, W / 2, y + idx * 36)
+  })
+  y += extraTitleH
 
   y += 72
   ctx.fillStyle = '#FFFFFF'

@@ -1535,11 +1535,135 @@ export default function FinanceTab({
                       <>
                         <button
                           type="button"
-                          onClick={(e) => {
+                          onClick={async (e) => {
                             e.stopPropagation()
-                            const wName =
-                              wallet?.name || 'Dompet'
+                            const wName = wallet?.name || 'Dompet'
                             const destWName = destWallet?.name || null
+                            const meta =
+                              tx.metadata && typeof tx.metadata === 'object'
+                                ? tx.metadata
+                                : null
+
+                            // 1. Jika memiliki metadata terstruktur Transfer Lintas Ruang
+                            if (meta?.is_cross_workspace) {
+                              const baseReceipt = {
+                                title: meta.title || primaryTitle,
+                                type: 'cross_transfer',
+                                date: tx.transaction_date,
+                                amount: Number(tx.amount) || 0,
+                                fromWallet: meta.from_wallet_name || wName,
+                                toWallet: meta.to_wallet_name || destWName,
+                                toSpaceName: meta.to_workspace_name || null,
+                                destBalanceAfter: null,
+                                debtBreakdown:
+                                  Number(meta.debt_payment_amount) > 0
+                                    ? {
+                                        regularAmount:
+                                          Number(
+                                            meta.transfer_regular_amount,
+                                          ) || 0,
+                                        debtAmount:
+                                          Number(meta.debt_payment_amount) || 0,
+                                        debtPerson: meta.debt_name || 'Utang',
+                                        isDebtPaidOff: Boolean(
+                                          meta.debt_is_paid_off,
+                                        ),
+                                      }
+                                    : null,
+                              }
+                              setSharingReceipt(baseReceipt)
+
+                              // Ambil saldo terkini dompet tujuan (best-effort)
+                              if (meta.to_wallet_id && supabase) {
+                                try {
+                                  const [{ data: wRow }, { data: wTxs }] =
+                                    await Promise.all([
+                                      supabase
+                                        .from('wallets')
+                                        .select('initial_balance')
+                                        .eq('id', meta.to_wallet_id)
+                                        .single(),
+                                      supabase
+                                        .from('transactions')
+                                        .select('type, amount')
+                                        .eq('wallet_id', meta.to_wallet_id),
+                                    ])
+                                  let bal = Number(wRow?.initial_balance) || 0
+                                  ;(wTxs || []).forEach((t) => {
+                                    const a = Number(t.amount) || 0
+                                    if (t.type === 'income') bal += a
+                                    else if (
+                                      t.type === 'expense' ||
+                                      t.type === 'transfer'
+                                    )
+                                      bal -= a
+                                  })
+                                  setSharingReceipt((prev) =>
+                                    prev
+                                      ? { ...prev, destBalanceAfter: bal }
+                                      : prev,
+                                  )
+                                } catch {
+                                  // abaikan jika tidak bisa diakses
+                                }
+                              }
+                              return
+                            }
+
+                            // 2. Fallback deteksi transaksi Transfer Lintas Ruang lama dari teks deskripsi
+                            const rawDesc = String(tx.description || '')
+                            const legacyMatch = rawDesc.match(
+                              /^Transfer\s+(ke|dari)\s+(Ruang Bersama\s*\([^)]+\)|Ruang Pribadi)\s*-\s*([^•]+)(?:\s*•\s*(.*))?$/i,
+                            )
+                            if (legacyMatch) {
+                              const dir = legacyMatch[1].toLowerCase()
+                              const otherSpace = legacyMatch[2].trim()
+                              const otherWallet = legacyMatch[3].trim()
+                              const restText = (legacyMatch[4] || '').trim()
+
+                              // Parse rincian Setor / Cicil Utang jika ada
+                              let debtBreakdown = null
+                              let cleanTitle = restText
+                              const cicilMatch = restText.match(
+                                /(?:Setor\s+Rp\s*([\d.]+)\s*\+\s*)?Cicil Utang\s*\(([^)]+)\)\s*Rp\s*([\d.]+)/i,
+                              )
+                              if (cicilMatch) {
+                                const regAmt = cicilMatch[1]
+                                  ? Number(cicilMatch[1].replace(/\D/g, ''))
+                                  : 0
+                                const debtName = cicilMatch[2].trim()
+                                const debtAmt = Number(
+                                  cicilMatch[3].replace(/\D/g, ''),
+                                )
+                                debtBreakdown = {
+                                  regularAmount: regAmt,
+                                  debtAmount: debtAmt,
+                                  debtPerson: debtName,
+                                  isDebtPaidOff: false,
+                                }
+                                cleanTitle = restText
+                                  .replace(cicilMatch[0], '')
+                                  .replace(/[•\s]+$/g, '')
+                                  .trim()
+                              }
+
+                              setSharingReceipt({
+                                title:
+                                  cleanTitle ||
+                                  `Transfer ${dir} ${otherWallet}`,
+                                type: 'cross_transfer',
+                                date: tx.transaction_date,
+                                amount: Number(tx.amount) || 0,
+                                fromWallet: dir === 'ke' ? wName : otherWallet,
+                                toWallet: dir === 'ke' ? otherWallet : wName,
+                                toSpaceName: otherSpace,
+                                destBalanceAfter: null,
+                                debtBreakdown,
+                              })
+                              return
+                            }
+
+                            // 3. Transaksi biasa
                             setSharingReceipt({
                               title: primaryTitle,
                               type: isTransfer
