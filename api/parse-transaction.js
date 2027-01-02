@@ -57,7 +57,8 @@ Aturan:
 - Jika dompet disebut di akhir kalimat untuk semua transaksi, terapkan ke semuanya.
 - Pastikan amount selalu number > 0.`
 
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(apiKey)}`
+    const geminiModel = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite'
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent?key=${encodeURIComponent(apiKey)}`
 
     const geminiResponse = await fetch(endpoint, {
       method: 'POST',

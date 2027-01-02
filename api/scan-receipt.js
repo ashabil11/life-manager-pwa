@@ -50,7 +50,8 @@ Aturan penting:
 - Jika rincian item terlihat di struk, masukkan semua item ke array "items" (jika ada diskon/potongan, masukkan dengan nilai amount negatif). Jika tidak ada rincian item yang jelas, kembalikan "items": [].
 - Jika gambar bukan struk atau angka total tidak terbaca sama sekali, set "amount": 0.`
 
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(apiKey)}`
+    const geminiModel = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite'
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent?key=${encodeURIComponent(apiKey)}`
 
     const geminiResponse = await fetch(endpoint, {
       method: 'POST',

@@ -53,7 +53,8 @@ Aturan:
 - Sebutkan angka Rupiah secara ringkas (misal Rp450.000) bila relevan.
 - Jika data bulan lalu kosong/0, tetap berikan evaluasi yang membantu untuk bulan aktif.`
 
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(apiKey)}`
+    const geminiModel = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite'
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent?key=${encodeURIComponent(apiKey)}`
 
     const geminiResponse = await fetch(endpoint, {
       method: 'POST',

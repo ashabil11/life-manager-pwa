@@ -165,7 +165,8 @@ Kembalikan HANYA objek JSON valid dengan format persis:
       })
     }
 
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`
+    const geminiModel = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite'
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent?key=${encodeURIComponent(apiKey)}`
 
     const geminiRes = await fetch(endpoint, {
       method: 'POST',

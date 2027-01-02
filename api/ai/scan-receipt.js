@@ -48,7 +48,8 @@ Aturan penting:
 - Jika ada diskon, voucher, atau potongan harga pada struk, masukkan sebagai item tersendiri dengan "price" bernilai NEGATIF (misal -6000).
 - Jika gambar buram atau bukan struk belanja, set "total": 0 dan "items": [].`
 
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`
+    const geminiModel = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite'
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(geminiModel)}:generateContent?key=${encodeURIComponent(apiKey)}`
 
     const geminiRes = await fetch(endpoint, {
       method: 'POST',
