@@ -208,6 +208,9 @@ export default function PlanningTab({
   const [billCategory, setBillCategory] = useState('')
   const [billDueDay, setBillDueDay] = useState('1')
   const [billNotes, setBillNotes] = useState('')
+  const [billIsAutoDebit, setBillIsAutoDebit] = useState(false)
+  const [billWalletId, setBillWalletId] = useState('')
+  const [billCategoryId, setBillCategoryId] = useState('')
   const [isSavingBill, setIsSavingBill] = useState(false)
 
   // Pay Bill modal
@@ -1633,9 +1636,13 @@ export default function PlanningTab({
     setEditingBill(null)
     setBillName('')
     setBillAmount('')
-    setBillCategory(expenseCategories[0]?.name ?? 'Lainnya')
+    const firstCat = expenseCategories[0]
+    setBillCategory(firstCat?.name ?? 'Lainnya')
+    setBillCategoryId(firstCat?.id ?? '')
     setBillDueDay('1')
     setBillNotes('')
+    setBillIsAutoDebit(false)
+    setBillWalletId(wallets[0]?.id ?? '')
     setIsBillModalOpen(true)
   }
 
@@ -1643,9 +1650,15 @@ export default function PlanningTab({
     setEditingBill(bill)
     setBillName(bill.name || '')
     setBillAmount(String(bill.amount ?? ''))
-    setBillCategory(bill.category || expenseCategories[0]?.name || 'Lainnya')
+    const matchedCat =
+      expenseCategories.find((c) => c.id === bill.category_id) ||
+      expenseCategories.find((c) => c.name === bill.category)
+    setBillCategory(bill.category || matchedCat?.name || 'Lainnya')
+    setBillCategoryId(bill.category_id || matchedCat?.id || '')
     setBillDueDay(String(bill.due_day ?? 1))
     setBillNotes(bill.notes || '')
+    setBillIsAutoDebit(Boolean(bill.is_auto_debit))
+    setBillWalletId(bill.wallet_id || wallets[0]?.id || '')
     setIsBillModalOpen(true)
   }
 
@@ -1659,17 +1672,29 @@ export default function PlanningTab({
       setErrorMessage('Nama tagihan dan nominal (> 0) wajib diisi.')
       return
     }
+    if (billIsAutoDebit && !billWalletId) {
+      setErrorMessage('Pilih Dompet Sumber untuk mengaktifkan Auto-Debit.')
+      return
+    }
 
     setIsSavingBill(true)
     setErrorMessage('')
     try {
+      const resolvedCategoryId =
+        billCategoryId ||
+        expenseCategories.find((c) => c.name === billCategory)?.id ||
+        null
+
       const payload = {
         name: trimmedName,
         amount: numericAmt,
         category: billCategory.trim() || 'Lainnya',
+        category_id: resolvedCategoryId,
         due_day: numericDay,
         notes: billNotes.trim() || null,
         is_active: true,
+        is_auto_debit: billIsAutoDebit,
+        wallet_id: billIsAutoDebit ? billWalletId : null,
       }
       if (editingBill) {
         const { error } = await supabase
@@ -2521,49 +2546,73 @@ export default function PlanningTab({
           ) : (
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               {bills.map((bill) => {
-                const isPaid = bill.last_paid_month === currentMonthKey
+                const isAutoDebitedThisMonth =
+                  bill.last_auto_debited_month === currentMonthKey
+                const isPaid =
+                  bill.last_paid_month === currentMonthKey ||
+                  isAutoDebitedThisMonth
                 const dueDay = Number(bill.due_day) || 1
                 const diffDays = dueDay - todayDayOfMonth
                 const isOverdue = !isPaid && diffDays < 0
                 const isSoon = !isPaid && diffDays >= 0 && diffDays <= 3
+                const autoWalletName = bill.wallet_id
+                  ? wallets.find((w) => w.id === bill.wallet_id)?.name || 'Dompet'
+                  : null
+                const shortMonthLabel = (() => {
+                  const [y, m] = currentMonthKey.split('-').map(Number)
+                  if (!y || !m) return currentMonthKey
+                  return new Intl.DateTimeFormat('id-ID', {
+                    month: 'short',
+                    year: 'numeric',
+                  }).format(new Date(y, m - 1, 1))
+                })()
 
                 const badgeClass = isPaid
-                  ? 'bg-emerald-100 text-emerald-700'
+                  ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
                   : isOverdue
-                    ? 'bg-rose-100 text-rose-700'
+                    ? 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
                     : isSoon
-                      ? 'bg-amber-100 text-amber-800'
-                      : 'bg-slate-100 text-slate-600'
+                      ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                      : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
 
-                const badgeText = isPaid
-                  ? 'Sudah Dibayar'
-                  : isOverdue
-                    ? `Terlewat (tgl ${dueDay})`
-                    : isSoon
-                      ? diffDays === 0
-                        ? 'Jatuh tempo hari ini'
-                        : `H-${diffDays} (tgl ${dueDay})`
-                      : `Jatuh Tempo tgl ${dueDay}`
+                const badgeText = isAutoDebitedThisMonth
+                  ? `Tercatat ${shortMonthLabel}`
+                  : isPaid
+                    ? 'Sudah Dibayar'
+                    : isOverdue
+                      ? `Terlewat (tgl ${dueDay})`
+                      : isSoon
+                        ? diffDays === 0
+                          ? 'Jatuh tempo hari ini'
+                          : `H-${diffDays} (tgl ${dueDay})`
+                        : `Jatuh Tempo tgl ${dueDay}`
 
                 return (
                   <div
                     key={bill.id}
-                    className={`rounded-2xl border bg-white p-4 shadow-2xs ${
+                    className={`rounded-2xl border bg-white p-4 shadow-2xs dark:bg-slate-900/90 ${
                       isOverdue
-                        ? 'border-rose-200'
+                        ? 'border-rose-200 dark:border-rose-500/30'
                         : isSoon
-                          ? 'border-amber-200'
-                          : 'border-slate-200/80'
+                          ? 'border-amber-200 dark:border-amber-500/30'
+                          : 'border-slate-200/80 dark:border-slate-800'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <span
-                          className={`inline-block rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${badgeClass}`}
-                        >
-                          {badgeText}
-                        </span>
-                        <h3 className="mt-1.5 truncate text-sm font-bold text-slate-900">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`inline-block rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${badgeClass}`}
+                          >
+                            {badgeText}
+                          </span>
+                          {bill.is_auto_debit && (
+                            <span className="inline-block rounded-full bg-indigo-100 px-2.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300">
+                              Auto-Debit{autoWalletName ? ` • ${autoWalletName}` : ''}
+                            </span>
+                          )}
+                        </div>
+                        <h3 className="mt-1.5 truncate text-sm font-bold text-slate-900 dark:text-white">
                           {bill.name}
                         </h3>
                         <p className="text-[11px] text-slate-400">
@@ -2700,14 +2749,19 @@ export default function PlanningTab({
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                <label className="mb-1 block text-xs font-semibold text-slate-600 dark:text-slate-300">
                   Kategori
                 </label>
                 {expenseCategories.length > 0 ? (
                   <select
                     value={billCategory}
-                    onChange={(e) => setBillCategory(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                    onChange={(e) => {
+                      const val = e.target.value
+                      setBillCategory(val)
+                      const found = expenseCategories.find((c) => c.name === val)
+                      setBillCategoryId(found?.id || '')
+                    }}
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                   >
                     {expenseCategories.map((c) => (
                       <option key={c.id} value={c.name}>
@@ -2721,8 +2775,58 @@ export default function PlanningTab({
                     value={billCategory}
                     onChange={(e) => setBillCategory(e.target.value)}
                     placeholder="Tagihan"
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                   />
+                )}
+              </div>
+
+              {/* Toggle Auto-Debit Otomatis */}
+              <div className="rounded-2xl border border-indigo-200/80 bg-indigo-50/50 p-3 dark:border-indigo-500/30 dark:bg-indigo-500/10">
+                <label className="flex cursor-pointer items-start justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-bold text-slate-900 dark:text-white">
+                      Auto-Debit Otomatis
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+                      Otomatis catat pengeluaran &amp; potong saldo dompet pada
+                      tanggal jatuh tempo.
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={billIsAutoDebit}
+                    onChange={(e) => {
+                      const next = e.target.checked
+                      setBillIsAutoDebit(next)
+                      if (next && !billWalletId && wallets[0]?.id) {
+                        setBillWalletId(wallets[0].id)
+                      }
+                    }}
+                    className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-300 accent-indigo-600"
+                  />
+                </label>
+
+                {billIsAutoDebit && (
+                  <div className="mt-3 space-y-2.5 border-t border-indigo-200/60 pt-2.5 dark:border-indigo-500/20">
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        Dompet Sumber <span className="text-rose-500">*</span>
+                      </label>
+                      <select
+                        required
+                        value={billWalletId}
+                        onChange={(e) => setBillWalletId(e.target.value)}
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-900 focus:border-indigo-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                      >
+                        <option value="">Pilih Dompet Sumber</option>
+                        {wallets.map((w) => (
+                          <option key={w.id} value={w.id}>
+                            {w.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
                 )}
               </div>
 

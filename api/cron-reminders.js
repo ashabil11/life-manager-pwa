@@ -120,7 +120,8 @@ export default async function handler(req, res) {
     auth: { persistSession: false },
   })
 
-  const { year, month, day, wibDateStr, wibTomorrowStr } = getWibTodayParts()
+  const { year, month, day, wibDateStr, wibTomorrowStr, currentMonthStr } =
+    getWibTodayParts()
 
   try {
     // 1. Ambil perangkat yang berlangganan Web Push
@@ -175,7 +176,7 @@ export default async function handler(req, res) {
       supabase
         .from('recurring_bills')
         .select(
-          'id, user_id, name, amount, due_day, last_paid_month, is_active',
+          'id, user_id, workspace_id, name, amount, due_day, last_paid_month, is_active, is_auto_debit, wallet_id, category_id, last_auto_debited_month',
         )
         .in('user_id', userIds)
         .eq('is_active', true),
@@ -241,18 +242,93 @@ export default async function handler(req, res) {
       }
     }
 
-    // b) Tagihan Berulang mendekati jatuh tempo (H-3, H-1, H-0)
+    // b) Tagihan Berulang: Eksekusi Auto-Debit (H-0) & Pengingat (H-3, H-1, H-0)
+    const autoDebitWalletIds = Array.from(
+      new Set(
+        (billsRes.data || [])
+          .filter((b) => b.is_auto_debit && b.wallet_id)
+          .map((b) => b.wallet_id),
+      ),
+    )
+    const walletNameById = new Map()
+    if (autoDebitWalletIds.length > 0) {
+      const { data: adWallets } = await supabase
+        .from('wallets')
+        .select('id, name')
+        .in('id', autoDebitWalletIds)
+      for (const w of adWallets || []) {
+        walletNameById.set(w.id, w.name)
+      }
+    }
+
     for (const b of billsRes.data || []) {
-      if (!isCategoryAllowed(b.user_id, 'bills')) continue
       const { daysUntil, targetMonth } = getDaysUntilBillingDay(
         b.due_day,
         year,
         month,
         day,
       )
+
+      // 1. Eksekusi Auto-Debit pada hari H (tangani tgl 29-31 via getDaysUntilBillingDay)
+      if (
+        b.is_auto_debit &&
+        b.wallet_id &&
+        daysUntil === 0 &&
+        targetMonth === currentMonthStr &&
+        b.last_auto_debited_month !== currentMonthStr &&
+        b.last_paid_month !== currentMonthStr
+      ) {
+        // Kunci anti-dobel secara atomik sebelum insert transaksi
+        const { data: lockedRows, error: lockErr } = await supabase
+          .from('recurring_bills')
+          .update({
+            last_auto_debited_month: currentMonthStr,
+            last_paid_month: currentMonthStr,
+          })
+          .eq('id', b.id)
+          .or(
+            `last_auto_debited_month.is.null,last_auto_debited_month.neq.${currentMonthStr}`,
+          )
+          .select('id')
+
+        if (!lockErr && lockedRows && lockedRows.length > 0) {
+          const txPayload = {
+            user_id: b.user_id,
+            wallet_id: b.wallet_id,
+            category_id: b.category_id || null,
+            type: 'expense',
+            amount: Number(b.amount) || 0,
+            transaction_date: wibDateStr,
+            description: `Auto-Debit: ${b.name}`,
+          }
+          if (b.workspace_id) {
+            txPayload.workspace_id = b.workspace_id
+          }
+          const { error: txErr } = await supabase
+            .from('transactions')
+            .insert(txPayload)
+
+          if (!txErr) {
+            const walletName = walletNameById.get(b.wallet_id) || 'Dompet'
+            pushQueueItem(b.user_id, {
+              title: 'Auto-Debit Tercatat',
+              body: `${b.name} sebesar ${formatRupiahPlain(b.amount)} otomatis dipotong dari ${walletName}.`,
+              tag: `autodebit-${b.id}-${currentMonthStr}`,
+              url: '/',
+            })
+          }
+        }
+        // Jangan kirim pengingat "jangan lupa bayar" yang redundan pada hari H
+        continue
+      }
+
+      // 2. Pengingat tagihan reguler (lewati jika sudah lunas/auto-debit bulan ini)
+      if (!isCategoryAllowed(b.user_id, 'bills')) continue
+      if (b.is_auto_debit && daysUntil === 0) continue
       if (
         (daysUntil === 0 || daysUntil === 1 || daysUntil === 3) &&
-        b.last_paid_month !== targetMonth
+        b.last_paid_month !== targetMonth &&
+        b.last_auto_debited_month !== targetMonth
       ) {
         const when = daysUntil === 0 ? 'Hari Ini' : `H-${daysUntil}`
         pushQueueItem(b.user_id, {
